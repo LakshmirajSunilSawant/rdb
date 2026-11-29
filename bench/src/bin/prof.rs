@@ -1,4 +1,24 @@
 //! Micro-profile of the scan path (used while tuning; not part of the PRD benchmarks).
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+static ALLOCS: AtomicU64 = AtomicU64::new(0);
+struct Counting;
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        System.alloc(l)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        System.dealloc(p, l)
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        System.realloc(p, l, n)
+    }
+}
+#[global_allocator]
+static A: Counting = Counting;
+
 use rdb::btree::BTree;
 use rdb::db::{Database, Options};
 use rdb::value::*;
@@ -27,14 +47,24 @@ fn main() {
     let reps = 200;
     let mut time = |label: &str, sql: &str| {
         let p = c.prepare(sql).unwrap();
-        let t = Instant::now();
+        let mut best = f64::MAX;
         let mut rows = 0usize;
-        for r in 0..reps {
-            let s = (r * 1499) % (n - span);
-            rows += c.run(&p, &[Value::Int(s), Value::Int(s + span)]).unwrap().rows.len();
+        for _round in 0..5 {
+            let t = Instant::now();
+            rows = 0;
+            for r in 0..reps {
+                let s = (r * 1499) % (n - span);
+                rows += c.run(&p, &[Value::Int(s), Value::Int(s + span)]).unwrap().rows.len();
+            }
+            best = best.min(t.elapsed().as_secs_f64());
         }
-        let secs = t.elapsed().as_secs_f64();
-        println!("{label:<40} {:>8.1} us/scan  {:>6.0} ns/row   ({} rows returned)", secs / reps as f64 * 1e6, secs / (reps as f64 * span as f64) * 1e9, rows / reps as usize);
+        let a0 = ALLOCS.load(Relaxed);
+        for r in 0..20 {
+            let s = (r * 1499) % (n - span);
+            c.run(&p, &[Value::Int(s), Value::Int(s + span)]).unwrap();
+        }
+        let per_row = (ALLOCS.load(Relaxed) - a0) as f64 / (20.0 * span as f64);
+        println!("{label:<40} {:>8.1} us/scan  {:>6.0} ns/row  {:>5.2} allocs/row  ({} rows returned)", best / reps as f64 * 1e6, best / (reps as f64 * span as f64) * 1e9, per_row, rows / reps as usize);
     };
     time("COUNT(*) over PK range", "SELECT COUNT(*) FROM items WHERE id >= ? AND id < ?");
     time("SELECT id", "SELECT id FROM items WHERE id >= ? AND id < ?");
@@ -46,7 +76,35 @@ fn main() {
         c.execute(&format!("INSERT INTO acct VALUES ({i}, 0)")).unwrap();
     }
     c.execute("COMMIT").unwrap();
-    scaling(&db, n);
+    // scaling(&db, n);
+
+    // join allocation profile
+    {
+        c.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        c.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)").unwrap();
+        c.execute("BEGIN").unwrap();
+        for i in 0..1000 {
+            c.execute(&format!("INSERT INTO users VALUES ({i}, 'user{i}')")).unwrap();
+        }
+        for i in 0..100_000 {
+            c.execute(&format!("INSERT INTO orders VALUES ({i}, {}, {})", i % 1000, i % 97)).unwrap();
+        }
+        c.execute("COMMIT").unwrap();
+        for sql in ["SELECT COUNT(*), SUM(o.amount) FROM users u JOIN orders o ON o.user_id = u.id", "SELECT COUNT(*) FROM orders", "SELECT u.name, o.amount FROM users u JOIN orders o ON o.user_id = u.id"] {
+            let pl = c.prepare(sql).unwrap();
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let t = Instant::now();
+                c.run(&pl, &[]).unwrap();
+                best = best.min(t.elapsed().as_secs_f64());
+            }
+            let a0 = ALLOCS.load(Relaxed);
+            c.run(&pl, &[]).unwrap();
+            println!("{:<75} {:>7.0} ns/probe-row  {:>5.2} allocs/probe-row", sql, best * 1e9 / 100_000.0, (ALLOCS.load(Relaxed) - a0) as f64 / 100_000.0);
+        }
+        println!("{}", c.execute("EXPLAIN SELECT COUNT(*), SUM(o.amount) FROM users u JOIN orders o ON o.user_id = u.id").unwrap().render_rows().join("
+"));
+    }
     // raw tree walk
     let cat = db.shared.catalog.read().unwrap().clone();
     let t = cat.table("items").unwrap();

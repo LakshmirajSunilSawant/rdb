@@ -74,7 +74,15 @@ fn main() {
         let problems = db.verify().unwrap();
         assert!(problems.is_empty(), "iteration {it}: {problems:?}");
         let mut c = db.connect();
-        let r = c.execute("SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MIN(id), 1) FROM kv").unwrap();
+        let r = match c.execute("SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MIN(id), 1) FROM kv") {
+            Ok(r) => r,
+            // killed before the very first CREATE TABLE committed: legitimate only if nothing was ever acknowledged
+            Err(e) if e.to_string().contains("no such table") => {
+                assert!(acked == 0 && acked_total == 0, "iteration {it}: LOST COMMITTED DATA: table kv vanished after acknowledged commits");
+                continue;
+            }
+            Err(e) => panic!("iteration {it}: {e}"),
+        };
         let (count, max, min) = match (&r.rows[0][0], &r.rows[0][1], &r.rows[0][2]) {
             (rdb::value::Value::Int(a), rdb::value::Value::Int(b), rdb::value::Value::Int(c)) => (*a, *b, *c),
             _ => panic!("bad result"),

@@ -118,11 +118,12 @@ Not supported (rejected with a position-tagged error): correlated subqueries, su
 | pager: 1,000,000 raw pages round-trip with checksums | `RDB_GATE_PAGES=1000000 cargo test --release gate_raw` | pass |
 | B+ tree: 1,000,000 random operations keep the tree valid | `RDB_GATE_OPS=1000000 cargo test --release gate_random` | pass |
 | shared corpus matches SQLite | `tests/corpus/make_corpus.py` records SQLite's answers; `cargo test --test corpus` | 1,596 statements (indexes, ANALYZE, DML, subqueries, set operations, CAST), 0 differences |
-| crash recovery, >= 10,000 kill points | `RDB_CRASH_POINTS=10000 cargo test --release --test crash random_kill` | pass: 10,000 kill points, 7,289 power losses inside the workload; recovery redid 196,471 pages and undid 637; 5,728 in-doubt commits resolved all-or-nothing; 0 lost commits, 0 visible uncommitted rows; every recovered file passed `verify()` |
+| crash recovery, >= 10,000 kill points | `RDB_CRASH_POINTS=10000 cargo test --release --test crash random_kill` | pass (re-run after the executor changes): 10,000 kill points, 7,288 power losses inside the workload; recovery redid 196,471 pages and undid 637; 5,728 in-doubt commits resolved all-or-nothing; 0 lost commits, 0 visible uncommitted rows; every recovered file passed `verify()` |
 | real process kills | `crashkill 150` (hard kill of a committing child process, restart, check) | pass (re-run on the final code): 150 kills, 0 lost commits, no partial transaction, `verify()` clean |
 | snapshot isolation | `cargo test --test concurrency` | pass |
 | differential fuzzing against SQLite, 1,000,000 random statements | `bench/` -> `fuzz --queries 250000 --seed S` (seeds 21-24) | pass: 1,000,000 statements (849,662 SELECTs), 0 result mismatches, 0 integrity problems; DML outcomes and row counts agreed throughout |
 | ... and again after adding subqueries, set operations, `CAST`, new functions | `fuzz --queries 100000 --seed S` (seeds 31-34, plus 5) | pass: 430,000 more statements, 0 mismatches, 0 integrity problems |
+| ... and again after the executor speed-up (reused row buffers, integer join keys) | `fuzz --queries 150000 --seed S` (seeds 41, 42, 51, 52, 53) | pass: 750,000 more statements, 0 mismatches, 0 integrity problems |
 
 The simulated crash disk drops, lands, or tears (at 512-byte sectors) every write that was not fsynced when the plug is pulled, then the engine restarts on the surviving bytes.
 
@@ -145,22 +146,25 @@ run `bench.exe` (defaults: 1,000,000 rows, 60 s concurrent run) and `fuzz.exe --
 
 | workload | rdb | SQLite (default) | SQLite (64 MB cache) | ratio | criterion | |
 |---|---|---|---|---|---|---|
-| bulk load, 1M rows in batches of 1,000 | 13.26 s | 7.90 s | 8.60 s | 1.68x slower | within 3x | PASS |
-| point lookup, 100k random by PK (median) | 10.7 us | 175.5 us | 177.4 us | 0.06x | within 2x | PASS |
-| range scan, 1% key range (10k rows) | 9.98 ms | 5.01 ms | 5.41 ms | 1.99x slower | within 2x | PASS (borderline) |
-| aggregate, GROUP BY 1,000 groups (COUNT, AVG) | 485.5 ms | 396.3 ms | 747.9 ms | 1.23x slower | within 2x | PASS |
-| join 100k x 1M, no index | 1804 ms | 735 ms | - | 2.46x slower | within 3x | PASS |
-| join 100k x 1M, index on the FK | 1889 ms | 873 ms | - | 2.16x slower | within 3x | PASS |
-| mixed OLTP, 8 threads, 70/20/10 (ops/s) | 9,227 | 688 | - | 13x faster | within 3x | PASS |
-| concurrent reads, 8 readers + 1 writer, 60 s (reads/s) | 114,716 | 189,869 (WAL) | - | 1.66x slower | within 2x | PASS |
+| bulk load, 1M rows in batches of 1,000 | 12.25 s | 7.36 s | 7.30 s | 1.66x slower | within 3x | PASS |
+| point lookup, 100k random by PK (median) | 7.9 us | 171.8 us | 169.0 us | 0.05x | within 2x | PASS |
+| range scan, 1% key range (10k rows) | 6.62 ms | 4.28 ms | 5.10 ms | 1.55x slower | within 2x | PASS |
+| aggregate, GROUP BY 1,000 groups (COUNT, AVG) | 435.9 ms | 662.9 ms | 638.8 ms | 0.66x (rdb faster) | within 2x | PASS |
+| join 100k x 1M, no index | 1156 ms | 769 ms | - | 1.50x slower | within 3x | PASS |
+| join 100k x 1M, index on the FK | 1212 ms | 780 ms | - | 1.56x slower | within 3x | PASS |
+| mixed OLTP, 8 threads, 70/20/10 (ops/s) | 10,040 | 519 | - | 19x faster | within 3x | PASS |
+| concurrent reads, 8 readers + 1 writer, 60 s (reads/s) | 152,664 | 214,975 (WAL) | - | 1.41x slower | within 2x | PASS |
 
-Final-code run: 8 of 8 criteria met. A run immediately before it, on the same code, missed one: range scan 2.05x slower (limit 2x); its other ratios were bulk load 1.60x, aggregate 0.88x, joins 2.04x / 2.32x slower, and concurrent reads 63.5k vs SQLite's 38.1k reads/s. The concurrent-reads ratio in particular swings between runs (rdb ahead in one, 1.66x behind in the other), so treat it as roughly parity.
+8 of 8 criteria met on the final code. This table is one full run made while the laptop was in a slow phase (every absolute time is several times larger than in a quiet phase, SQLite's included), so read the ratios, not the times.
+
+**What changed since the first version of this table.** An executor pass removed per-row allocation from the hot path: operators now fill a reused row buffer (`Op::next_into`), the table cursor decodes into flat storage, a global aggregate keeps one running state instead of hashing an empty key, and a hash join on a single integer key uses an `i64` map. Allocations per scanned row fell from 1-3 to 0-2 (`COUNT(*)` 1.02 -> 0.02, `SELECT id` 2.02 -> 1.02), and `COUNT(*)` per-row cost fell from about 485 ns to about 58 ns in the same profiler. Ratios against SQLite, before -> after: range scan 1.76-2.05x -> 1.26-1.55x slower; aggregate 0.88-1.23x -> 0.63-0.66x; joins 2.2-2.6x -> 1.5-1.8x slower. Every change was re-checked against the SQLite corpus, 750,000 more fuzz statements (0 mismatches), the 10,000 kill points and 150 process kills.
 
 Notes on reading these numbers honestly:
-* On this machine SQLite's per-call latency is high (about 20 us per point lookup) - Windows file-cache reads and its small default cache - so the point-lookup and mixed-OLTP ratios flatter rdb. The scan, join and aggregate rows are the meaningful comparison; rdb is slower than SQLite on scans and joins by a factor of about 1.2-2.6, within the PRD criteria but not faster.
-* Run-to-run variance on this laptop is large (the same workload varied by 2x between runs when other processes were busy); the final table above was measured when the machine was about 5x slower in absolute terms than during an earlier, quieter session (that session gave 2.32 s bulk load vs SQLite 2.27 s, scans 1.76x, joins 2.40x / 2.63x, concurrent reads 1.21x slower, all 8/8). Absolute times are not comparable between sessions; the ratios are. The range scan sits right at the 2x criterion (2.05x in one run, 1.99x in another). Re-run `bench.exe` to reproduce.
+* On this machine SQLite's per-call latency is high (about 20-170 us per point lookup, depending on the machine's phase) - Windows file-cache reads and its small default cache - so the point-lookup and mixed-OLTP ratios flatter rdb. The scan, join and aggregate rows are the meaningful comparison: rdb is now about 1.3-1.6x slower than SQLite on scans and joins, faster on this aggregate, and slower on bulk load (1.66x) and concurrent reads (1.2-1.7x, which swings between runs).
+* Run-to-run variance on this laptop is large (the same binary varies 2-5x in absolute time between phases). A quiet-phase run of the same code gave range scan 1.26x, aggregate 0.63x, and joins about 2.3x slower before the join-key and aggregate changes. Re-run `bench.exe` to reproduce, and compare ratios only.
 * The join "with index" row still uses a hash join: the cost model estimates it cheaper than 100k probes into the 1M-row index. I have not measured the forced index-nested-loop plan against it, so the model's choice is unverified.
-* Mixed OLTP: SQLite's default rollback-journal mode serialises writers and readers on file locks, which probably explains its low number (not investigated); this is not a claim that rdb is generally 20x faster.
+* Mixed OLTP: SQLite's default rollback-journal mode serialises writers and readers on file locks, which probably explains its low number (not investigated); this is not a claim that rdb is generally 19x faster.
+* A custom thread-caching allocator was tried and did not help, so it is not included.
 
 ## What the fuzzer and tests found (and fixed)
 

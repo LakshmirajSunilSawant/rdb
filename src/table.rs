@@ -398,6 +398,9 @@ pub struct TableCursor {
     start: Bound<Vec<u8>>,
     end: Bound<Vec<u8>>,
     buf: VecDeque<(Vec<u8>, Vec<Value>)>,
+    /// rows decoded back to back (`ncols` values each) when the primary key is not requested
+    flat: Vec<Value>,
+    flat_pos: usize,
     exhausted: bool,
     group: Vec<u8>, // pk of the group currently being resolved
     has_group: bool,
@@ -408,7 +411,7 @@ pub struct TableCursor {
 
 impl TableCursor {
     pub fn new(table: Arc<TableDef>, ctx: TxCtx, bounds: KeyBounds) -> TableCursor {
-        TableCursor { table, ctx, start: bounds.0, end: bounds.1, buf: VecDeque::new(), exhausted: false, group: Vec::new(), has_group: false, resolved: false, needed: None, want_pk: true }
+        TableCursor { table, ctx, start: bounds.0, end: bounds.1, buf: VecDeque::new(), flat: Vec::new(), flat_pos: 0, exhausted: false, group: Vec::new(), has_group: false, resolved: false, needed: None, want_pk: true }
     }
 
     /// Materialise only these columns (the rest read as NULL).
@@ -431,6 +434,11 @@ impl TableCursor {
         let needed = self.needed.clone();
         let mut last: Vec<u8> = Vec::new();
         let (group, has_group, resolved, buf) = (&mut self.group, &mut self.has_group, &mut self.resolved, &mut self.buf);
+        let flat = &mut self.flat;
+        if !want_pk {
+            flat.clear();
+            self.flat_pos = 0;
+        }
         let n = tree.range_visit(pager, as_ref_bound(&self.start), as_ref_bound(&self.end), CHUNK, &mut |k, v| {
             last.clear();
             last.extend_from_slice(k);
@@ -449,8 +457,12 @@ impl TableCursor {
             if flags & FLAG_TOMBSTONE != 0 {
                 return Ok(());
             }
-            let row = decode_row_masked(&v[1..], ncols, needed.as_deref().map(|x| x.as_slice()))?;
-            buf.push_back((if want_pk { pk.to_vec() } else { Vec::new() }, row));
+            let mask = needed.as_deref().map(|x| x.as_slice());
+            if want_pk {
+                buf.push_back((pk.to_vec(), decode_row_masked(&v[1..], ncols, mask)?));
+            } else {
+                decode_row_masked_into(&v[1..], ncols, mask, flat)?;
+            }
             Ok(())
         })?;
         if n < CHUNK {
@@ -462,9 +474,55 @@ impl TableCursor {
         Ok(())
     }
 
+    /// Next row of the flat buffer as an owned row (when the primary key was not requested).
+    fn pop_flat(&mut self) -> Option<(Vec<u8>, Vec<Value>)> {
+        let nc = self.table.columns.len();
+        if self.flat_pos < self.flat.len() {
+            let row = self.flat[self.flat_pos..self.flat_pos + nc].iter_mut().map(|v| std::mem::replace(v, Value::Null)).collect();
+            self.flat_pos += nc;
+            return Some((Vec::new(), row));
+        }
+        None
+    }
+
+    /// Move the next buffered row into `out` (reusing its allocation); false when the buffer is empty.
+    fn pop_into(&mut self, out: &mut Vec<Value>) -> bool {
+        let nc = self.table.columns.len();
+        if self.flat_pos < self.flat.len() {
+            out.clear();
+            for v in &mut self.flat[self.flat_pos..self.flat_pos + nc] {
+                out.push(std::mem::replace(v, Value::Null));
+            }
+            self.flat_pos += nc;
+            return true;
+        }
+        if let Some((_, row)) = self.buf.pop_front() {
+            *out = row;
+            return true;
+        }
+        false
+    }
+
+    /// Fill `out` with the next visible row, taking the pager lock only when the buffer runs out.
+    pub fn next_into_lazy(&mut self, pager: &crate::sync::Mu<Pager>, out: &mut Vec<Value>) -> Result<bool> {
+        loop {
+            if self.pop_into(out) {
+                return Ok(true);
+            }
+            if self.exhausted {
+                return Ok(false);
+            }
+            let mut g = pager.lock().unwrap();
+            self.fill(&mut g)?;
+        }
+    }
+
     /// Next visible row: (primary key bytes if requested, row).
     pub fn next(&mut self, pager: &mut Pager) -> Result<Option<(Vec<u8>, Vec<Value>)>> {
         loop {
+            if let Some(item) = self.pop_flat() {
+                return Ok(Some(item));
+            }
             if let Some(item) = self.buf.pop_front() {
                 return Ok(Some(item));
             }
@@ -478,6 +536,9 @@ impl TableCursor {
     /// Like `next`, but takes the pager lock only when the buffered rows run out.
     pub fn next_lazy(&mut self, pager: &crate::sync::Mu<Pager>) -> Result<Option<(Vec<u8>, Vec<Value>)>> {
         loop {
+            if let Some(item) = self.pop_flat() {
+                return Ok(Some(item));
+            }
             if let Some(item) = self.buf.pop_front() {
                 return Ok(Some(item));
             }

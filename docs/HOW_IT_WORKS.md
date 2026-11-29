@@ -90,7 +90,7 @@ does the same with a real OS process killed mid-commit.
 * Joins are left-deep; for up to four inner-joined tables every order is costed. Strategy per join: nested loop, hash join
   (build on the smaller side) or index nested loop.
 * `prune_columns` tells each scan which columns the query reads, and rows decode only those.
-* The executor is a Volcano model (`exec.rs`, `trait Op`): each operator's `next()` returns one row. Subqueries
+* The executor is a Volcano model (`exec.rs`, `trait Op`): each operator's `next()` returns one row. The hot operators (scan, filter, project, aggregate, hash join) also implement `next_into(&mut row)`, which fills one reused buffer, so a scan allocates nothing per row beyond text values. Subqueries
   (uncorrelated) are run once per statement and substituted as literals (`resolve_subs` / `subst` in `db.rs`).
 
 ## 5. Decisions and trade-offs worth being able to defend
@@ -134,7 +134,7 @@ does the same with a real OS process killed mid-commit.
 9. SQLite treats `1` and `1.0` (and `0.0`, `-0.0`) as equal in these operations; byte-wise keys would keep them apart. Found by the differential fuzzer.
 10. Contended OS mutexes park the thread, costing far more than the ~1 us critical section. `sync.rs::Mu` spins first. With two readers, throughput went from 59k to 1.0M reads/s after also removing the 8 KB page copy and an allocating LRU.
 11. Tree structure (key order, separators, depth), every index entry having a matching live row (and vice versa), overflow chains, page ownership (no leaks or double ownership), and the free list.
-12. Point lookup and mixed OLTP: SQLite is unusually slow on this Windows machine (about 20 us per lookup; rollback-journal mode serialises threads), so those ratios flatter rdb. Scans and joins are 1.8-2.6x slower than SQLite.
+12. Point lookup and mixed OLTP: SQLite is unusually slow on this Windows machine (about 20 us per lookup; rollback-journal mode serialises threads), so those ratios flatter rdb. Scans and joins are about 1.3-1.8x slower than SQLite (they were 1.8-2.6x before the executor pass that stopped allocating a row per record).
 13. Write skew. Serializable snapshot isolation (tracking read-write dependencies between concurrent transactions) would prevent it, at the cost of tracking reads and some extra aborts.
 14. One leader fsyncs everything appended so far; each committer waits in `sync_to` until `durable_lsn >= its commit LSN`. Followers return only after a leader's fsync covered their records.
 

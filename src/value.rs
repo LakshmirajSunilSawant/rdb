@@ -557,8 +557,23 @@ pub fn decode_row(buf: &[u8], ncols: usize) -> Result<Vec<Value>> {
 /// Decode a row, materialising only the columns flagged in `needed` (others become NULL and
 /// their bytes are skipped without allocating).
 pub fn decode_row_masked(buf: &[u8], ncols: usize, needed: Option<&[bool]>) -> Result<Vec<Value>> {
-    let mut pos = 0;
     let mut row = Vec::with_capacity(ncols);
+    decode_row_masked_into(buf, ncols, needed, &mut row)?;
+    Ok(row)
+}
+
+/// Like `decode_row_masked`, but appends the `ncols` values to `out` (nothing is appended on error).
+pub fn decode_row_masked_into(buf: &[u8], ncols: usize, needed: Option<&[bool]>, out: &mut Vec<Value>) -> Result<()> {
+    let start = out.len();
+    let r = decode_cols(buf, ncols, needed, out);
+    if r.is_err() {
+        out.truncate(start);
+    }
+    r
+}
+
+fn decode_cols(buf: &[u8], ncols: usize, needed: Option<&[bool]>, row: &mut Vec<Value>) -> Result<()> {
+    let mut pos = 0;
     let trunc = || Error::Corruption("truncated row".into());
     for col in 0..ncols {
         let want = needed.map_or(true, |n| n.get(col).copied().unwrap_or(true));
@@ -598,7 +613,7 @@ pub fn decode_row_masked(buf: &[u8], ncols: usize, needed: Option<&[bool]>) -> R
             t => return Err(Error::Corruption(format!("bad value tag {t}"))),
         });
     }
-    Ok(row)
+    Ok(())
 }
 
 #[cfg(test)]

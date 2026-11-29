@@ -24,6 +24,18 @@ pub struct Cx<'a> {
 
 pub trait Op {
     fn next(&mut self, cx: &Cx) -> Result<Option<Row>>;
+
+    /// Like `next`, but writes the row into `out`, reusing its allocation. Returns false at the end.
+    /// Operators on the hot path override this; the rest fall back to `next`.
+    fn next_into(&mut self, cx: &Cx, out: &mut Row) -> Result<bool> {
+        match self.next(cx)? {
+            Some(r) => {
+                *out = r;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- key ranges
@@ -179,6 +191,11 @@ impl ScanOp {
 
 impl Op for ScanOp {
     fn next(&mut self, cx: &Cx) -> Result<Option<Row>> {
+        let mut row = Vec::with_capacity(self.table.columns.len());
+        Ok(if self.next_into(cx, &mut row)? { Some(row) } else { None })
+    }
+
+    fn next_into(&mut self, cx: &Cx, row: &mut Row) -> Result<bool> {
         if self.cursor.is_none() {
             self.exact.set(true);
             self.cursor = Some(self.open(cx)?);
@@ -186,27 +203,35 @@ impl Op for ScanOp {
         let exact = self.exact.get();
         loop {
             let got = match self.cursor.as_mut().unwrap() {
-                Cursor::Table(c) => c.next_lazy(cx.pager)?,
+                Cursor::Table(c) => c.next_into_lazy(cx.pager, row)?,
                 Cursor::Index(c) => {
                     let mut pager = cx.pager.lock().unwrap();
-                    c.next(&mut pager)?
+                    match c.next(&mut pager)? {
+                        Some((_, r)) => {
+                            *row = r;
+                            true
+                        }
+                        None => false,
+                    }
                 }
-                Cursor::Empty => None,
+                Cursor::Empty => false,
             };
-            let Some((_, row)) = got else { return Ok(None) };
+            if !got {
+                return Ok(false);
+            }
             if let Some(f) = &self.filter {
-                if eval(f, &row, cx.params)?.truth() != Some(true) {
+                if eval(f, row, cx.params)?.truth() != Some(true) {
                     continue;
                 }
             }
             if !exact {
                 if let Some(f) = &self.recheck {
-                    if eval(f, &row, cx.params)?.truth() != Some(true) {
+                    if eval(f, row, cx.params)?.truth() != Some(true) {
                         continue;
                     }
                 }
             }
-            return Ok(Some(row));
+            return Ok(true);
         }
     }
 }
@@ -235,6 +260,15 @@ impl Op for FilterOp {
         }
         Ok(None)
     }
+
+    fn next_into(&mut self, cx: &Cx, out: &mut Row) -> Result<bool> {
+        while self.input.next_into(cx, out)? {
+            if eval(&self.pred, out, cx.params)?.truth() == Some(true) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 struct ProjectOp {
@@ -244,6 +278,8 @@ struct ProjectOp {
     slots: Option<Vec<usize>>,
     /// ... and each input column is used at most once, so values can be moved instead of cloned
     movable: bool,
+    /// input row buffer reused across `next_into` calls
+    scratch: Row,
 }
 
 impl ProjectOp {
@@ -253,7 +289,7 @@ impl ProjectOp {
             let mut seen = std::collections::HashSet::new();
             s.iter().all(|i| seen.insert(*i))
         });
-        ProjectOp { input, exprs, slots, movable }
+        ProjectOp { input, exprs, slots, movable, scratch: Vec::new() }
     }
 }
 
@@ -276,6 +312,23 @@ impl Op for ProjectOp {
                 Ok(Some(out))
             }
         }
+    }
+
+    fn next_into(&mut self, cx: &Cx, out: &mut Row) -> Result<bool> {
+        if !self.input.next_into(cx, &mut self.scratch)? {
+            return Ok(false);
+        }
+        out.clear();
+        if let Some(slots) = &self.slots {
+            for &i in slots {
+                out.push(if self.movable { std::mem::replace(&mut self.scratch[i], Value::Null) } else { self.scratch[i].clone() });
+            }
+        } else {
+            for e in &self.exprs {
+                out.push(eval(e, &self.scratch, cx.params)?);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -506,7 +559,15 @@ impl Op for AggregateOp {
         if self.out.is_none() {
             let mut map: FxMap<Vec<u8>, GroupState> = FxMap::default();
             let mut kb: Vec<u8> = Vec::new();
-            while let Some(row) = self.input.next(cx)? {
+            let mut row: Row = Vec::new();
+            let mut single: Option<GroupState> = None;
+            while self.input.next_into(cx, &mut row)? {
+                if self.groups.is_empty() {
+                    // no GROUP BY: one running state, no hashing
+                    let st = single.get_or_insert_with(|| new_group(Vec::new(), &self.aggs));
+                    update_group(st, &self.aggs, &row, cx.params)?;
+                    continue;
+                }
                 kb.clear();
                 for g in &self.groups {
                     let v = eval_ref(g, &row, cx.params)?;
@@ -523,6 +584,9 @@ impl Op for AggregateOp {
                     update_group(&mut st, &self.aggs, &row, cx.params)?;
                     map.insert(kb.clone(), st);
                 }
+            }
+            if let Some(st) = single {
+                map.insert(Vec::new(), st);
             }
             if map.is_empty() && self.groups.is_empty() {
                 map.insert(Vec::new(), new_group(Vec::new(), &self.aggs));
@@ -554,6 +618,28 @@ fn hash_key_into(out: &mut Vec<u8>, exprs: &[Expr], row: &[Value], params: &[Val
         encode_key_value_norm(out, &v);
     }
     Ok(true)
+}
+
+/// How a row hashes in a join.
+enum JoinKey {
+    Null,
+    /// a single integer-valued key (integral reals included, so 1 and 1.0 still meet)
+    Int(i64),
+    /// encoded bytes in the buffer
+    Bytes,
+}
+
+fn join_key(buf: &mut Vec<u8>, exprs: &[Expr], row: &[Value], params: &[Value]) -> Result<JoinKey> {
+    if exprs.len() == 1 {
+        let v = eval_ref(&exprs[0], row, params)?;
+        match &*v {
+            Value::Null => return Ok(JoinKey::Null),
+            Value::Int(i) => return Ok(JoinKey::Int(*i)),
+            Value::Real(r) if r.fract() == 0.0 && r.abs() < 9.0e15 => return Ok(JoinKey::Int(*r as i64)),
+            _ => {}
+        }
+    }
+    Ok(if hash_key_into(buf, exprs, row, params)? { JoinKey::Bytes } else { JoinKey::Null })
 }
 
 fn concat(l: &[Value], r: &[Value]) -> Row {
@@ -634,8 +720,10 @@ struct HashJoinOp {
     build_left: bool,
     kind: JoinKind,
     rwidth: usize,
-    built: Option<(Vec<Row>, FxMap<Vec<u8>, usize>, Vec<Vec<usize>>)>,
+    built: Option<(Vec<Row>, FxMap<Vec<u8>, usize>, Vec<Vec<usize>>, FxMap<i64, usize>)>,
     cur: Option<Row>,
+    /// probe-row buffer kept between rows
+    spare: Option<Row>,
     group: Option<usize>,
     kbuf: Vec<u8>,
     pos: usize,
@@ -644,39 +732,61 @@ struct HashJoinOp {
 
 impl Op for HashJoinOp {
     fn next(&mut self, cx: &Cx) -> Result<Option<Row>> {
+        let mut out = Vec::new();
+        Ok(if self.next_into(cx, &mut out)? { Some(out) } else { None })
+    }
+
+    fn next_into(&mut self, cx: &Cx, out: &mut Row) -> Result<bool> {
         if self.built.is_none() {
             let (rows, keys) = if self.build_left {
                 (drain(self.left.as_mut(), cx)?, &self.lkeys)
             } else {
                 (drain(self.right.as_mut(), cx)?, &self.rkeys)
             };
-            let mut map: FxMap<Vec<u8>, usize> = FxMap::with_capacity_and_hasher(rows.len().min(1 << 20), Default::default());
+            let mut map: FxMap<Vec<u8>, usize> = FxMap::default();
+            let mut imap: FxMap<i64, usize> = FxMap::with_capacity_and_hasher(rows.len().min(1 << 20), Default::default());
             let mut groups: Vec<Vec<usize>> = Vec::new();
             let mut kb: Vec<u8> = Vec::new();
             for (i, r) in rows.iter().enumerate() {
-                if hash_key_into(&mut kb, keys, r, cx.params)? {
-                    match map.get(kb.as_slice()) {
+                match join_key(&mut kb, keys, r, cx.params)? {
+                    JoinKey::Null => {}
+                    JoinKey::Int(k) => match imap.get(&k) {
+                        Some(&g) => groups[g].push(i),
+                        None => {
+                            imap.insert(k, groups.len());
+                            groups.push(vec![i]);
+                        }
+                    },
+                    JoinKey::Bytes => match map.get(kb.as_slice()) {
                         Some(&g) => groups[g].push(i),
                         None => {
                             map.insert(kb.clone(), groups.len());
                             groups.push(vec![i]);
                         }
-                    }
+                    },
                 }
             }
-            self.built = Some((rows, map, groups));
+            self.built = Some((rows, map, groups, imap));
         }
         loop {
             if self.cur.is_none() {
-                let probe = if self.build_left { self.right.next(cx)? } else { self.left.next(cx)? };
-                let Some(p) = probe else { return Ok(None) };
+                let mut p = self.spare.take().unwrap_or_default();
+                let more = if self.build_left { self.right.next_into(cx, &mut p)? } else { self.left.next_into(cx, &mut p)? };
+                if !more {
+                    return Ok(false);
+                }
                 let keys = if self.build_left { &self.rkeys } else { &self.lkeys };
-                self.group = if hash_key_into(&mut self.kbuf, keys, &p, cx.params)? { self.built.as_ref().unwrap().1.get(self.kbuf.as_slice()).copied() } else { None };
+                let built = self.built.as_ref().unwrap();
+                self.group = match join_key(&mut self.kbuf, keys, &p, cx.params)? {
+                    JoinKey::Null => None,
+                    JoinKey::Int(k) => built.3.get(&k).copied(),
+                    JoinKey::Bytes => built.1.get(self.kbuf.as_slice()).copied(),
+                };
                 self.cur = Some(p);
                 self.pos = 0;
                 self.matched = false;
             }
-            let (rows, _, groups) = self.built.as_ref().unwrap();
+            let (rows, _, groups, _) = self.built.as_ref().unwrap();
             let p = self.cur.as_ref().unwrap();
             let matches: &[usize] = match self.group {
                 Some(g) => &groups[g],
@@ -685,16 +795,28 @@ impl Op for HashJoinOp {
             while self.pos < matches.len() {
                 let b = &rows[matches[self.pos]];
                 self.pos += 1;
-                let c = if self.build_left { concat(b, p) } else { concat(p, b) };
-                if passes(&self.residual, &c, cx.params)? {
+                out.clear();
+                if self.build_left {
+                    out.extend_from_slice(b);
+                    out.extend_from_slice(p);
+                } else {
+                    out.extend_from_slice(p);
+                    out.extend_from_slice(b);
+                }
+                if passes(&self.residual, out, cx.params)? {
                     self.matched = true;
-                    return Ok(Some(c));
+                    return Ok(true);
                 }
             }
             let p = self.cur.take().unwrap();
             if self.kind == JoinKind::Left && !self.matched {
-                return Ok(Some(concat(&p, &vec![Value::Null; self.rwidth])));
+                out.clear();
+                out.extend_from_slice(&p);
+                out.resize(p.len() + self.rwidth, Value::Null);
+                self.spare = Some(p);
+                return Ok(true);
             }
+            self.spare = Some(p);
         }
     }
 }
@@ -844,6 +966,7 @@ pub fn build(plan: &Plan) -> Box<dyn Op> {
                     rwidth,
                     built: None,
                     cur: None,
+                    spare: None,
                     group: None,
                     kbuf: Vec::new(),
                     pos: 0,
@@ -868,9 +991,11 @@ pub fn build(plan: &Plan) -> Box<dyn Op> {
 
 pub fn run(plan: &Plan, cx: &Cx) -> Result<Vec<Row>> {
     let mut op = build(plan);
+    let width = plan.schema.len();
     let mut out = Vec::new();
-    while let Some(r) = op.next(cx)? {
-        out.push(r);
+    let mut row: Row = Vec::with_capacity(width);
+    while op.next_into(cx, &mut row)? {
+        out.push(std::mem::replace(&mut row, Vec::with_capacity(width)));
     }
     Ok(out)
 }
