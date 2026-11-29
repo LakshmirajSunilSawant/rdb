@@ -1,0 +1,21 @@
+[package]
+name = "rdb"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "rdb"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rdb"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.test]
+opt-level = 2

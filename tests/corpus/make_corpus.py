@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Generate the shared SQL corpus and record SQLite's answers as the expected output.
+
+Usage: python make_corpus.py [stage ...]   (stages: p3 p4)   default: all
+
+Each corpus file NAME.sql holds one statement per line; NAME.expected holds, per statement:
+    Q<TAB>sql
+    R<TAB>a|b|c      (one per result row; values rendered like the engine's Value::render)
+    OK<TAB>n         (non-SELECT: rows affected)   or   ERR
+    END
+"""
+import os, random, sqlite3, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def render(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, bytes):
+        return "x'" + v.hex() + "'"
+    if isinstance(v, float):
+        return repr(v)
+    return str(v)
+
+
+def record(name, stmts):
+    db = sqlite3.connect(":memory:")
+    db.isolation_level = None
+    cur = db.cursor()
+    out = []
+    for sql in stmts:
+        out.append("Q\t" + sql)
+        try:
+            cur.execute(sql)
+            if cur.description is not None:
+                for row in cur.fetchall():
+                    out.append("R\t" + "|".join(render(x) for x in row))
+                out.append("OK\t0")
+            else:
+                out.append("OK\t%d" % max(cur.rowcount, 0))
+        except sqlite3.Error:
+            out.append("ERR")
+        out.append("END")
+    with open(os.path.join(HERE, name + ".sql"), "w", newline="\n") as f:
+        f.write("\n".join(stmts) + "\n")
+    with open(os.path.join(HERE, name + ".expected"), "w", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    print("%s: %d statements" % (name, len(stmts)))
+
+
+def lit(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, str):
+        return "'" + v.replace("'", "''") + "'"
+    return repr(v)
+
+
+WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "Alpha", "BETA", "o'neil", "x y", ""]
+
+
+def stage_p3():
+    rnd = random.Random(1234)
+    s = []
+    s.append("CREATE TABLE t1 (id INTEGER PRIMARY KEY, a INTEGER, b REAL, c TEXT, d BOOLEAN)")
+    s.append("CREATE TABLE t2 (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 5, w TEXT UNIQUE)")
+    s.append("CREATE TABLE t3 (x INTEGER, y INTEGER, z TEXT)")  # hidden rowid
+    for i in range(1, 301):
+        a = rnd.choice([None] + list(range(-20, 40)))
+        b = rnd.choice([None, round(rnd.uniform(-50, 50), 3), float(rnd.randint(-5, 5))])
+        c = rnd.choice([None] + WORDS)
+        d = rnd.choice([None, 0, 1])
+        s.append("INSERT INTO t1 VALUES (%d, %s, %s, %s, %s)" % (i, lit(a), lit(b), lit(c), lit(d)))
+    for i in range(40):
+        s.append("INSERT INTO t2 (k, w) VALUES (%s, %s)" % (lit("key%02d" % i), lit(rnd.choice([None, "w%d" % i]))))
+    s.append("INSERT INTO t2 VALUES ('explicit', 99, 'wx')")
+    for i in range(60):
+        s.append("INSERT INTO t3 VALUES (%s, %s, %s)" % (lit(rnd.choice([None, rnd.randint(0, 5)])), lit(rnd.randint(0, 3)), lit(rnd.choice(WORDS))))
+    # constraint failures
+    s += [
+        "INSERT INTO t1 VALUES (1, 1, 1.0, 'dup', 0)",
+        "INSERT INTO t2 VALUES ('key00', 1, 'zzz')",
+        "INSERT INTO t2 (k, w) VALUES ('newkey', 'wx')",
+        "INSERT INTO t2 VALUES ('nn', NULL, 'q')",
+        "INSERT INTO t2 (k, w) VALUES ('ok1', NULL)",
+        "INSERT INTO t2 (k, w) VALUES ('ok2', NULL)",
+    ]
+    # fixed query shapes
+    simple = [
+        "SELECT * FROM t1 ORDER BY id LIMIT 20",
+        "SELECT id, a, c FROM t1 WHERE a IS NULL ORDER BY id",
+        "SELECT id FROM t1 WHERE a IS NOT NULL AND b IS NOT NULL ORDER BY id",
+        "SELECT DISTINCT c FROM t1 ORDER BY c",
+        "SELECT DISTINCT a, d FROM t1 ORDER BY a, d",
+        "SELECT id, a + 1, a * 2, a - b, a / 3, a % 4 FROM t1 ORDER BY id LIMIT 60",
+        "SELECT id, b / 2, b * b, -b FROM t1 ORDER BY id LIMIT 60",
+        "SELECT id, c || '!' , c || a FROM t1 ORDER BY id LIMIT 40",
+        "SELECT id, length(c), upper(c), lower(c), substr(c, 2, 3), substr(c, -2) FROM t1 ORDER BY id LIMIT 60",
+        "SELECT id, coalesce(a, -1), coalesce(c, 'none'), ifnull(b, 0.5), nullif(a, 5), abs(a) FROM t1 ORDER BY id LIMIT 80",
+        "SELECT id, typeof(a), typeof(b), typeof(c), typeof(d) FROM t1 ORDER BY id LIMIT 30",
+        "SELECT id FROM t1 WHERE c LIKE 'a%' ORDER BY id",
+        "SELECT id FROM t1 WHERE c LIKE '%a' ORDER BY id",
+        "SELECT id FROM t1 WHERE c LIKE '_eta' ORDER BY id",
+        "SELECT id FROM t1 WHERE c NOT LIKE '%a%' ORDER BY id",
+        "SELECT id FROM t1 WHERE a IN (1, 2, 3, NULL) ORDER BY id",
+        "SELECT id FROM t1 WHERE a NOT IN (1, 2, 3) ORDER BY id",
+        "SELECT id FROM t1 WHERE a BETWEEN 0 AND 10 ORDER BY id",
+        "SELECT id FROM t1 WHERE a NOT BETWEEN 0 AND 10 ORDER BY id",
+        "SELECT id FROM t1 WHERE NOT (a > 5 OR b < 0) ORDER BY id",
+        "SELECT id FROM t1 WHERE a > 5 AND (b < 0 OR c = 'beta') ORDER BY id",
+        "SELECT id, CASE WHEN a > 10 THEN 'big' WHEN a > 0 THEN 'small' ELSE 'neg' END FROM t1 ORDER BY id LIMIT 50",
+        "SELECT id FROM t1 ORDER BY a, id",
+        "SELECT id FROM t1 ORDER BY a DESC, id DESC",
+        "SELECT id FROM t1 ORDER BY c, b, id",
+        "SELECT id FROM t1 ORDER BY id DESC LIMIT 10 OFFSET 5",
+        "SELECT id FROM t1 ORDER BY id LIMIT 0",
+        "SELECT id FROM t1 ORDER BY id LIMIT 5 OFFSET 1000",
+        "SELECT id, a AS x FROM t1 ORDER BY x, id LIMIT 30",
+        "SELECT id, a FROM t1 ORDER BY 2, 1 LIMIT 30",
+        "SELECT * FROM t2 ORDER BY k",
+        "SELECT k, w FROM t2 WHERE w IS NULL ORDER BY k",
+        "SELECT * FROM t3 ORDER BY rowid",
+        "SELECT rowid, x, y FROM t3 WHERE rowid BETWEEN 10 AND 20 ORDER BY rowid",
+        "SELECT x, y, z FROM t3 WHERE x = y ORDER BY rowid",
+        "SELECT 1, 2.5, 'abc', NULL, 1 + 2 * 3, 7 / 2, 7 % 3, -7 / 2, 7.0 / 2",
+        "SELECT 1 = 1, 1 = 2, NULL = NULL, NULL IS NULL, 1 < 2, 'a' < 'b', 2 > 1.5",
+        "SELECT NULL AND 0, NULL AND 1, NULL OR 1, NULL OR 0, NOT NULL, 1 IN (1, 2), 5 IN (1, NULL)",
+        "SELECT id FROM t1 WHERE id = 150",
+        "SELECT id, a FROM t1 WHERE id >= 290 ORDER BY id",
+        "SELECT id FROM t1 WHERE id > 10 AND id <= 20 ORDER BY id",
+        "SELECT id FROM t1 WHERE id < 5 ORDER BY id",
+        "SELECT id FROM t1 WHERE 100 > id AND id >= 95 ORDER BY id",
+        "SELECT id FROM t1 WHERE id = 1.0 OR id = 2",
+        "SELECT id FROM t1 WHERE id BETWEEN 40 AND 45 ORDER BY id DESC",
+        "SELECT * FROM t1 WHERE 1 = 0",
+        "SELECT * FROM nosuchtable",
+        "SELECT nosuchcol FROM t1",
+    ]
+    s += simple
+    # generated predicates
+    cols = ["a", "b", "c", "d", "id"]
+    cmpops = ["=", "<>", "<", "<=", ">", ">="]
+    def atom():
+        k = rnd.random()
+        if k < 0.35:
+            return "a %s %d" % (rnd.choice(cmpops), rnd.randint(-10, 30))
+        if k < 0.5:
+            return "b %s %s" % (rnd.choice(cmpops), rnd.choice(["0", "1.5", "-2.25", "10"]))
+        if k < 0.65:
+            return "c %s %s" % (rnd.choice(["=", "<>", "<", ">"]), lit(rnd.choice(WORDS)))
+        if k < 0.75:
+            return "%s IS %sNULL" % (rnd.choice(cols), rnd.choice(["", "NOT "]))
+        if k < 0.85:
+            return "id %s %d" % (rnd.choice(cmpops), rnd.randint(1, 300))
+        if k < 0.92:
+            return "a %s (%s)" % (rnd.choice(["IN", "NOT IN"]), ", ".join(str(rnd.randint(-5, 15)) for _ in range(rnd.randint(1, 4))))
+        return "d = %d" % rnd.randint(0, 1)
+    def pred(depth=0):
+        if depth > 2 or rnd.random() < 0.4:
+            return atom()
+        op = rnd.choice(["AND", "OR"])
+        e = "(%s %s %s)" % (pred(depth + 1), op, pred(depth + 1))
+        return "NOT " + e if rnd.random() < 0.15 else e
+    for _ in range(220):
+        sel = rnd.choice(["id", "id, a", "id, c, b", "*", "id, a + 1, b * 2"])
+        q = "SELECT %s FROM t1 WHERE %s ORDER BY id" % (sel, pred())
+        if rnd.random() < 0.3:
+            q += " LIMIT %d" % rnd.randint(1, 30)
+            if rnd.random() < 0.5:
+                q += " OFFSET %d" % rnd.randint(0, 20)
+        s.append(q)
+    # DML then re-check state
+    dml = [
+        "UPDATE t1 SET a = a + 100 WHERE id <= 10",
+        "SELECT id, a FROM t1 WHERE id <= 12 ORDER BY id",
+        "UPDATE t1 SET c = c || '_x' WHERE a > 100",
+        "SELECT id, c FROM t1 WHERE c LIKE '%_x' ORDER BY id",
+        "UPDATE t1 SET a = NULL, d = 1 WHERE id BETWEEN 20 AND 25",
+        "SELECT id, a, d FROM t1 WHERE id BETWEEN 18 AND 27 ORDER BY id",
+        "UPDATE t1 SET id = id + 1000 WHERE id > 295",
+        "SELECT id FROM t1 WHERE id > 290 ORDER BY id",
+        "UPDATE t2 SET w = 'wx' WHERE k = 'key01'",
+        "UPDATE t2 SET v = v * 2",
+        "SELECT k, v FROM t2 ORDER BY k LIMIT 5",
+        "DELETE FROM t1 WHERE a IS NULL",
+        "SELECT COUNT_STAR_PLACEHOLDER",
+        "SELECT id FROM t1 ORDER BY id LIMIT 15",
+        "DELETE FROM t1 WHERE id % 2 = 0",
+        "SELECT id FROM t1 ORDER BY id LIMIT 15",
+        "DELETE FROM t3 WHERE x IS NULL",
+        "SELECT rowid, x, y, z FROM t3 ORDER BY rowid",
+        "INSERT INTO t3 VALUES (100, 100, 'after')",
+        "SELECT rowid, x FROM t3 WHERE x = 100",
+        "DELETE FROM t1",
+        "SELECT * FROM t1",
+        "INSERT INTO t1 (a) VALUES (7)",
+        "INSERT INTO t1 (a) VALUES (8)",
+        "SELECT id, a FROM t1 ORDER BY id",
+    ]
+    s += [x for x in dml if "PLACEHOLDER" not in x]
+    record("p3_core", s)
+
+
+def stage_p4():
+    rnd = random.Random(777)
+    s = []
+    s.append("CREATE TABLE dept (id INTEGER PRIMARY KEY, name TEXT NOT NULL, region TEXT)")
+    s.append("CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER, bonus REAL, active BOOLEAN)")
+    s.append("CREATE TABLE proj (id INTEGER PRIMARY KEY, emp_id INTEGER, title TEXT, hours INTEGER)")
+    regions = ["north", "south", "east", None]
+    for i in range(1, 13):
+        s.append("INSERT INTO dept VALUES (%d, %s, %s)" % (i, lit("dept%d" % i), lit(rnd.choice(regions))))
+    for i in range(1, 201):
+        dept = rnd.choice([None] + list(range(1, 16)))  # some dangling / null
+        s.append("INSERT INTO emp VALUES (%d, %s, %s, %s, %s, %d)" % (
+            i, lit(rnd.choice(WORDS[:12] + [None])), lit(dept), lit(rnd.choice([None] + [rnd.randint(30, 120) * 1000 for _ in range(5)])),
+            lit(rnd.choice([None, round(rnd.uniform(0, 9), 2)])), rnd.randint(0, 1)))
+    for i in range(1, 301):
+        s.append("INSERT INTO proj VALUES (%d, %s, %s, %d)" % (i, lit(rnd.choice([None] + list(range(1, 230)))), lit("p%d" % rnd.randint(1, 30)), rnd.randint(1, 40)))
+    # run the same query set with and without secondary indexes
+    queries = [
+        "SELECT e.id, e.name, d.name FROM emp e JOIN dept d ON e.dept_id = d.id ORDER BY e.id",
+        "SELECT e.id, d.name FROM emp e LEFT JOIN dept d ON e.dept_id = d.id ORDER BY e.id",
+        "SELECT d.id, e.id FROM dept d LEFT JOIN emp e ON e.dept_id = d.id ORDER BY d.id, e.id",
+        "SELECT e.id, p.id FROM emp e INNER JOIN proj p ON p.emp_id = e.id WHERE p.hours > 30 ORDER BY e.id, p.id",
+        "SELECT e.id, d.region FROM emp e JOIN dept d ON e.dept_id = d.id AND d.region = 'north' ORDER BY e.id",
+        "SELECT e.id, d.region FROM emp e LEFT JOIN dept d ON e.dept_id = d.id AND d.region = 'north' ORDER BY e.id",
+        "SELECT e.id, d.name, p.title FROM emp e JOIN dept d ON e.dept_id = d.id JOIN proj p ON p.emp_id = e.id ORDER BY e.id, p.id",
+        "SELECT e.id, d.name, p.title FROM emp e LEFT JOIN dept d ON e.dept_id = d.id LEFT JOIN proj p ON p.emp_id = e.id WHERE e.id < 40 ORDER BY e.id, p.id",
+        "SELECT a.id, b.id FROM dept a JOIN dept b ON a.region = b.region AND a.id < b.id ORDER BY a.id, b.id",
+        "SELECT e.id, d.id FROM emp e, dept d WHERE e.dept_id = d.id AND e.salary > 90000 ORDER BY e.id",
+        "SELECT COUNT(*) FROM dept d CROSS JOIN dept e",
+        "SELECT COUNT(*), COUNT(dept_id), COUNT(salary), SUM(salary), AVG(salary), MIN(salary), MAX(salary) FROM emp",
+        "SELECT SUM(bonus), AVG(bonus), MIN(bonus), MAX(bonus), SUM(active), COUNT(DISTINCT dept_id), COUNT(DISTINCT salary) FROM emp",
+        "SELECT dept_id, COUNT(*), SUM(salary), AVG(salary), MIN(id), MAX(id) FROM emp GROUP BY dept_id ORDER BY dept_id",
+        "SELECT dept_id, COUNT(*) AS n FROM emp GROUP BY dept_id HAVING COUNT(*) > 10 ORDER BY n DESC, dept_id",
+        "SELECT dept_id, active, COUNT(*), AVG(bonus) FROM emp GROUP BY dept_id, active ORDER BY dept_id, active",
+        "SELECT name, COUNT(*) FROM emp GROUP BY name ORDER BY name",
+        "SELECT dept_id, SUM(salary) / COUNT(*), MAX(salary) - MIN(salary) FROM emp WHERE salary IS NOT NULL GROUP BY dept_id ORDER BY dept_id",
+        "SELECT d.name, COUNT(e.id), SUM(e.salary) FROM dept d LEFT JOIN emp e ON e.dept_id = d.id GROUP BY d.name ORDER BY d.name",
+        "SELECT d.region, COUNT(*), AVG(e.salary) FROM emp e JOIN dept d ON e.dept_id = d.id GROUP BY d.region ORDER BY d.region",
+        "SELECT e.id, SUM(p.hours) FROM emp e JOIN proj p ON p.emp_id = e.id GROUP BY e.id HAVING SUM(p.hours) > 60 ORDER BY e.id",
+        "SELECT COUNT(*) FROM emp WHERE 1 = 0",
+        "SELECT SUM(salary), AVG(salary), MIN(salary), COUNT(*) FROM emp WHERE id < 0",
+        "SELECT dept_id FROM emp GROUP BY dept_id ORDER BY dept_id",
+        "SELECT DISTINCT dept_id FROM emp ORDER BY dept_id",
+        "SELECT active, COUNT(*) FROM emp GROUP BY active ORDER BY COUNT(*) DESC, active",
+        "SELECT MAX(salary), MIN(salary) FROM emp WHERE dept_id = 3",
+        "SELECT dept_id, COUNT(*) FROM emp WHERE salary > 50000 GROUP BY dept_id HAVING MAX(salary) > 100000 ORDER BY dept_id",
+        "SELECT emp_id, COUNT(*), SUM(hours) FROM proj GROUP BY emp_id ORDER BY emp_id LIMIT 10",
+        "SELECT title, MIN(hours), MAX(hours), AVG(hours) FROM proj GROUP BY title ORDER BY title",
+        "SELECT id FROM emp WHERE dept_id = 5 ORDER BY id",
+        "SELECT id FROM emp WHERE dept_id >= 5 AND dept_id <= 7 ORDER BY id",
+        "SELECT id FROM emp WHERE dept_id = 5 AND salary > 60000 ORDER BY id",
+        "SELECT id FROM emp WHERE salary = 70000 ORDER BY id",
+        "SELECT id FROM emp WHERE salary > 100000 ORDER BY salary, id",
+        "SELECT id, name FROM emp WHERE name = 'alpha' ORDER BY id",
+        "SELECT id FROM proj WHERE emp_id = 17 ORDER BY id",
+        "SELECT id FROM proj WHERE emp_id IS NULL ORDER BY id",
+        "SELECT id FROM proj WHERE title = 'p3' AND hours > 10 ORDER BY id",
+    ]
+    s += queries
+    # same queries again after creating indexes (results must not change)
+    s += [
+        "CREATE INDEX emp_dept ON emp (dept_id)",
+        "CREATE INDEX emp_salary ON emp (salary)",
+        "CREATE INDEX emp_name_dept ON emp (name, dept_id)",
+        "CREATE INDEX proj_emp ON proj (emp_id)",
+        "CREATE INDEX proj_title_hours ON proj (title, hours)",
+        "CREATE UNIQUE INDEX dept_name ON dept (name)",
+    ]
+    s += queries
+    s += ["ANALYZE"]
+    s += queries  # same answers with statistics-driven plans
+    s += [
+        "INSERT INTO dept VALUES (50, 'dept1', 'x')",  # unique index violation
+        "CREATE UNIQUE INDEX emp_bad ON emp (dept_id)",  # existing duplicates
+        "UPDATE emp SET dept_id = 3 WHERE id <= 30",
+        "UPDATE emp SET salary = salary + 1 WHERE dept_id = 3",
+        "DELETE FROM emp WHERE dept_id = 4",
+        "DELETE FROM proj WHERE emp_id IN (1, 2, 3, 4, 5)",
+    ]
+    s += queries
+    s += [
+        "INSERT INTO emp VALUES (1000, 'new', 3, 5000, 1.5, 1)",
+        "INSERT INTO emp VALUES (1001, 'new', NULL, NULL, NULL, 0)",
+        "SELECT id FROM emp WHERE dept_id = 3 AND id > 900 ORDER BY id",
+        "SELECT id FROM emp WHERE dept_id IS NULL AND id > 900 ORDER BY id",
+        "ANALYZE emp",
+        "SELECT id FROM emp WHERE dept_id = 3 AND id > 900 ORDER BY id",
+        "DROP INDEX emp_dept",
+        "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id ORDER BY dept_id",
+        "VACUUM",
+        "SELECT dept_id, COUNT(*) FROM emp GROUP BY dept_id ORDER BY dept_id",
+    ]
+    record("p4_joins_aggs_indexes", s)
+
+
+def stage_p5():
+    rnd = random.Random(55)
+    s = []
+    s.append("CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER, y TEXT)")
+    s.append("CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER, z REAL)")
+    s.append("CREATE TABLE c (k INTEGER, v INTEGER)")
+    s.append("CREATE INDEX a_x ON a (x)")
+    for i in range(1, 61):
+        s.append("INSERT INTO a VALUES (%d, %s, %s)" % (i, lit(rnd.choice([None] + list(range(0, 15)))), lit(rnd.choice([None] + WORDS))))
+    for i in range(1, 41):
+        s.append("INSERT INTO b VALUES (%d, %s, %s)" % (i, lit(rnd.choice([None] + list(range(5, 25)))), lit(rnd.choice([None, 0.5, 1.5, 2.0, -1.25]))))
+    for i in range(30):
+        s.append("INSERT INTO c VALUES (%s, %s)" % (lit(rnd.choice([None] + list(range(0, 12)))), rnd.randint(0, 5)))
+    q = [
+        "SELECT id FROM a WHERE x IN (SELECT x FROM b) ORDER BY id",
+        "SELECT id FROM a WHERE x NOT IN (SELECT x FROM b) ORDER BY id",
+        "SELECT id FROM a WHERE x NOT IN (SELECT x FROM b WHERE x IS NOT NULL) ORDER BY id",
+        "SELECT id FROM a WHERE x IN (SELECT k FROM c WHERE v > 2) ORDER BY id",
+        "SELECT id FROM a WHERE id IN (SELECT id FROM b WHERE z > 1) ORDER BY id",
+        "SELECT id FROM a WHERE x IN (SELECT 3 UNION SELECT 5) ORDER BY id",
+        "SELECT id FROM a WHERE x IN (SELECT x FROM b WHERE 1 = 0) ORDER BY id",
+        "SELECT id FROM a WHERE x NOT IN (SELECT x FROM b WHERE 1 = 0) ORDER BY id",
+        "SELECT id, x FROM a WHERE x = (SELECT MAX(x) FROM b) ORDER BY id",
+        "SELECT id FROM a WHERE x > (SELECT AVG(x) FROM a) ORDER BY id",
+        "SELECT (SELECT COUNT(*) FROM b), (SELECT MIN(x) FROM a), (SELECT 7)",
+        "SELECT id, (SELECT MAX(z) FROM b) FROM a WHERE id < 5 ORDER BY id",
+        "SELECT (SELECT x FROM b WHERE 1 = 0)",
+        "SELECT id FROM a WHERE id = (SELECT MAX(id) FROM a)",
+        "SELECT id FROM a WHERE x = (SELECT MIN(x) FROM b) + 1 ORDER BY id",
+        "SELECT COUNT(*) FROM a WHERE x BETWEEN (SELECT MIN(x) FROM b) AND (SELECT MAX(x) FROM b)",
+        "SELECT x, COUNT(*) FROM a WHERE x IN (SELECT x FROM b) GROUP BY x ORDER BY x",
+        "SELECT id FROM a WHERE x IN (SELECT x FROM b WHERE x > (SELECT AVG(x) FROM b)) ORDER BY id",
+        "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE x > 20) ORDER BY id LIMIT 3",
+        "SELECT id FROM a WHERE NOT EXISTS (SELECT 1 FROM b WHERE x > 100) ORDER BY id LIMIT 3",
+        "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE x > 100) ORDER BY id",
+        "SELECT EXISTS (SELECT 1 FROM a), EXISTS (SELECT 1 FROM a WHERE id < 0)",
+        "SELECT x FROM a UNION SELECT x FROM b ORDER BY x",
+        "SELECT x FROM a UNION ALL SELECT x FROM b ORDER BY x",
+        "SELECT x FROM a INTERSECT SELECT x FROM b ORDER BY x",
+        "SELECT x FROM a EXCEPT SELECT x FROM b ORDER BY x",
+        "SELECT x FROM b EXCEPT SELECT x FROM a ORDER BY x",
+        "SELECT x, y FROM a WHERE x < 4 UNION SELECT x, 'z' FROM b WHERE x < 8 ORDER BY 1, 2",
+        "SELECT id FROM a UNION SELECT id FROM b ORDER BY id DESC LIMIT 5",
+        "SELECT id FROM a WHERE id < 6 UNION ALL SELECT id FROM b WHERE id < 6 ORDER BY id",
+        "SELECT x FROM a UNION SELECT x FROM b UNION SELECT k FROM c ORDER BY x",
+        "SELECT x FROM a INTERSECT SELECT x FROM b EXCEPT SELECT k FROM c ORDER BY x",
+        "SELECT 1 UNION SELECT 2 UNION SELECT 1 ORDER BY 1",
+        "SELECT x AS v FROM a UNION SELECT x FROM b ORDER BY v LIMIT 4 OFFSET 2",
+        "SELECT x FROM a UNION SELECT x, id FROM b",
+        "SELECT x FROM a ORDER BY x UNION SELECT x FROM b",
+        "SELECT CAST(3.9 AS INTEGER), CAST(-3.9 AS INTEGER), CAST('12abc' AS INTEGER), CAST('1e3' AS INTEGER), CAST('  42' AS INTEGER), CAST('abc' AS INTEGER)",
+        "SELECT CAST(5 AS TEXT), CAST(2.5 AS TEXT), CAST(1.0 AS TEXT), CAST(7 AS REAL), CAST('2.5xyz' AS REAL), CAST('abc' AS REAL), CAST(NULL AS INTEGER)",
+        "SELECT CAST('x' AS BLOB), CAST(65 AS BLOB), CAST(x AS TEXT) || 'u' FROM a WHERE id < 4 ORDER BY id",
+        "SELECT id, CAST(x AS REAL) / 2, CAST(y AS INTEGER) FROM a WHERE id < 8 ORDER BY id",
+        "SELECT CAST(x AS TEXT) AS t, COUNT(*) FROM a GROUP BY t ORDER BY t",
+        "SELECT id FROM a WHERE CAST(x AS TEXT) = '3' ORDER BY id",
+        "SELECT replace('hello world', 'o', '0'), replace('abc', '', 'x'), replace(NULL, 'a', 'b'), replace('aaa', 'aa', 'b')",
+        "SELECT trim('  hi  '), ltrim('  hi  '), rtrim('  hi  '), trim('xxhixx', 'x'), ltrim('xyxhi', 'xy'), rtrim('hi!!', '!'), trim(NULL)",
+        "SELECT instr('hello', 'll'), instr('hello', 'z'), instr('hello', ''), instr(NULL, 'a'), instr(12345, 34)",
+        "SELECT id, replace(y, 'a', 'A'), trim(y), instr(y, 'e') FROM a WHERE id < 12 ORDER BY id",
+        "CREATE TABLE d (id INTEGER PRIMARY KEY, x INTEGER, y TEXT)",
+        "INSERT INTO d SELECT id, x, y FROM a WHERE id <= 10",
+        "SELECT id, x, y FROM d ORDER BY id",
+        "INSERT INTO d (x, y) SELECT x + 100, y FROM d WHERE x IS NOT NULL",
+        "SELECT COUNT(*), SUM(x) FROM d",
+        "INSERT INTO d SELECT * FROM d",
+        "INSERT INTO d (id, x) SELECT id + 1000, x FROM a WHERE id <= 5",
+        "SELECT id, x, y FROM d WHERE id > 1000 ORDER BY id",
+        "INSERT INTO d (x) SELECT x, y FROM a",
+        "INSERT INTO d (id, x) VALUES ((SELECT MAX(id) FROM d) + 1, (SELECT COUNT(*) FROM a))",
+        "SELECT id, x FROM d ORDER BY id DESC LIMIT 2",
+        "UPDATE d SET x = (SELECT MAX(x) FROM b) WHERE id <= 3",
+        "SELECT id, x FROM d WHERE id <= 4 ORDER BY id",
+        "UPDATE d SET y = 'big' WHERE x IN (SELECT x FROM b WHERE x > 18)",
+        "SELECT COUNT(*) FROM d WHERE y = 'big'",
+        "DELETE FROM d WHERE id IN (SELECT id FROM a WHERE x IS NULL)",
+        "DELETE FROM d WHERE x > (SELECT AVG(x) FROM d)",
+        "SELECT COUNT(*) FROM d",
+        "DELETE FROM d WHERE NOT EXISTS (SELECT 1 FROM a WHERE a.id = 9999)",
+        "SELECT COUNT(*) FROM d",
+    ]
+    s += q
+    record("p5_subqueries_sets", s)
+
+
+if __name__ == "__main__":
+    stages = sys.argv[1:] or ["p3", "p4", "p5"]
+    if "p3" in stages:
+        stage_p3()
+    if "p4" in stages:
+        stage_p4()
+    if "p5" in stages:
+        stage_p5()

@@ -1,0 +1,702 @@
+CREATE TABLE t1 (id INTEGER PRIMARY KEY, a INTEGER, b REAL, c TEXT, d BOOLEAN)
+CREATE TABLE t2 (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 5, w TEXT UNIQUE)
+CREATE TABLE t3 (x INTEGER, y INTEGER, z TEXT)
+INSERT INTO t1 VALUES (1, 28, NULL, 'alpha', 1)
+INSERT INTO t1 VALUES (2, 23, NULL, NULL, NULL)
+INSERT INTO t1 VALUES (3, 29, 5.0, 'o''neil', 1)
+INSERT INTO t1 VALUES (4, 8, -3.0, 'gamma', NULL)
+INSERT INTO t1 VALUES (5, 11, NULL, '', 0)
+INSERT INTO t1 VALUES (6, -17, -4.0, 'alpha', 0)
+INSERT INTO t1 VALUES (7, 31, 5.643, 'o''neil', 0)
+INSERT INTO t1 VALUES (8, -4, -25.085, 'x y', 1)
+INSERT INTO t1 VALUES (9, -20, NULL, 'kappa', NULL)
+INSERT INTO t1 VALUES (10, 24, NULL, 'alpha', NULL)
+INSERT INTO t1 VALUES (11, 16, -4.0, 'zeta', NULL)
+INSERT INTO t1 VALUES (12, -20, -4.0, 'delta', 1)
+INSERT INTO t1 VALUES (13, -2, -4.586, 'alpha', NULL)
+INSERT INTO t1 VALUES (14, -4, -34.543, 'alpha', 1)
+INSERT INTO t1 VALUES (15, 3, 26.426, 'BETA', 0)
+INSERT INTO t1 VALUES (16, -19, 2.0, 'epsilon', 0)
+INSERT INTO t1 VALUES (17, 25, 28.106, 'theta', NULL)
+INSERT INTO t1 VALUES (18, 28, NULL, 'x y', NULL)
+INSERT INTO t1 VALUES (19, 32, 1.0, 'theta', 1)
+INSERT INTO t1 VALUES (20, -9, -3.0, 'theta', NULL)
+INSERT INTO t1 VALUES (21, 33, 34.048, 'beta', NULL)
+INSERT INTO t1 VALUES (22, 4, NULL, 'eta', 1)
+INSERT INTO t1 VALUES (23, 32, -41.233, 'BETA', NULL)
+INSERT INTO t1 VALUES (24, 16, -4.0, 'Alpha', NULL)
+INSERT INTO t1 VALUES (25, -15, 2.0, 'eta', 0)
+INSERT INTO t1 VALUES (26, 38, 3.0, 'Alpha', NULL)
+INSERT INTO t1 VALUES (27, 39, NULL, 'lambda', 1)
+INSERT INTO t1 VALUES (28, -12, -0.041, 'kappa', NULL)
+INSERT INTO t1 VALUES (29, -13, NULL, '', NULL)
+INSERT INTO t1 VALUES (30, 24, -5.0, 'alpha', 1)
+INSERT INTO t1 VALUES (31, -16, NULL, 'alpha', 0)
+INSERT INTO t1 VALUES (32, 4, -2.0, 'mu', 0)
+INSERT INTO t1 VALUES (33, 13, 13.185, 'kappa', 1)
+INSERT INTO t1 VALUES (34, 15, NULL, 'theta', 0)
+INSERT INTO t1 VALUES (35, 5, -9.993, 'x y', NULL)
+INSERT INTO t1 VALUES (36, 23, -12.465, 'mu', NULL)
+INSERT INTO t1 VALUES (37, 1, NULL, 'o''neil', NULL)
+INSERT INTO t1 VALUES (38, 3, -19.208, 'mu', 0)
+INSERT INTO t1 VALUES (39, 6, NULL, 'mu', 1)
+INSERT INTO t1 VALUES (40, 9, -34.281, 'lambda', NULL)
+INSERT INTO t1 VALUES (41, -11, 1.886, 'o''neil', 1)
+INSERT INTO t1 VALUES (42, -20, 2.0, 'gamma', NULL)
+INSERT INTO t1 VALUES (43, 2, NULL, 'delta', 1)
+INSERT INTO t1 VALUES (44, 0, 48.017, 'kappa', 1)
+INSERT INTO t1 VALUES (45, 39, NULL, 'x y', 1)
+INSERT INTO t1 VALUES (46, -4, NULL, 'kappa', 1)
+INSERT INTO t1 VALUES (47, 0, 41.396, 'beta', 1)
+INSERT INTO t1 VALUES (48, 16, NULL, 'theta', 0)
+INSERT INTO t1 VALUES (49, -13, NULL, 'alpha', NULL)
+INSERT INTO t1 VALUES (50, 21, 0.0, 'lambda', 0)
+INSERT INTO t1 VALUES (51, 37, 1.528, 'theta', 1)
+INSERT INTO t1 VALUES (52, 10, 40.95, 'x y', NULL)
+INSERT INTO t1 VALUES (53, 20, -5.0, 'kappa', 1)
+INSERT INTO t1 VALUES (54, -7, 2.0, 'delta', 1)
+INSERT INTO t1 VALUES (55, 18, -3.0, 'eta', 1)
+INSERT INTO t1 VALUES (56, -11, 3.0, 'mu', 0)
+INSERT INTO t1 VALUES (57, -13, 3.0, '', 1)
+INSERT INTO t1 VALUES (58, 17, 34.424, 'beta', 0)
+INSERT INTO t1 VALUES (59, 27, NULL, 'beta', 0)
+INSERT INTO t1 VALUES (60, -7, 12.326, 'x y', 1)
+INSERT INTO t1 VALUES (61, 28, NULL, NULL, 0)
+INSERT INTO t1 VALUES (62, 30, -41.982, 'kappa', NULL)
+INSERT INTO t1 VALUES (63, 10, NULL, NULL, 1)
+INSERT INTO t1 VALUES (64, 1, NULL, 'beta', 1)
+INSERT INTO t1 VALUES (65, -20, -2.0, '', 1)
+INSERT INTO t1 VALUES (66, -12, -3.0, 'theta', 1)
+INSERT INTO t1 VALUES (67, 26, -45.049, 'lambda', 1)
+INSERT INTO t1 VALUES (68, 25, -12.821, 'lambda', NULL)
+INSERT INTO t1 VALUES (69, -3, 0.0, 'theta', NULL)
+INSERT INTO t1 VALUES (70, 13, -2.0, 'lambda', 1)
+INSERT INTO t1 VALUES (71, -10, -17.776, 'epsilon', 0)
+INSERT INTO t1 VALUES (72, 37, -5.0, 'Alpha', NULL)
+INSERT INTO t1 VALUES (73, -9, -5.627, 'Alpha', 1)
+INSERT INTO t1 VALUES (74, 10, 25.476, 'o''neil', 1)
+INSERT INTO t1 VALUES (75, 7, 0.0, 'gamma', 1)
+INSERT INTO t1 VALUES (76, 22, 1.0, 'delta', NULL)
+INSERT INTO t1 VALUES (77, 29, -4.0, '', NULL)
+INSERT INTO t1 VALUES (78, 30, -2.0, 'beta', 0)
+INSERT INTO t1 VALUES (79, 4, 45.661, 'mu', 1)
+INSERT INTO t1 VALUES (80, 33, 2.0, 'BETA', 0)
+INSERT INTO t1 VALUES (81, 39, NULL, '', 0)
+INSERT INTO t1 VALUES (82, -16, -3.0, 'kappa', NULL)
+INSERT INTO t1 VALUES (83, 3, -22.851, NULL, NULL)
+INSERT INTO t1 VALUES (84, 21, NULL, 'alpha', 1)
+INSERT INTO t1 VALUES (85, -5, -7.601, 'Alpha', 1)
+INSERT INTO t1 VALUES (86, 15, 40.253, 'mu', NULL)
+INSERT INTO t1 VALUES (87, -3, -1.0, 'kappa', 1)
+INSERT INTO t1 VALUES (88, -6, -2.0, 'BETA', 1)
+INSERT INTO t1 VALUES (89, 7, 0.0, 'theta', 0)
+INSERT INTO t1 VALUES (90, 4, -24.034, 'kappa', NULL)
+INSERT INTO t1 VALUES (91, 32, -21.38, 'epsilon', NULL)
+INSERT INTO t1 VALUES (92, -7, 7.631, '', NULL)
+INSERT INTO t1 VALUES (93, 6, -5.0, 'mu', NULL)
+INSERT INTO t1 VALUES (94, 24, NULL, 'eta', 1)
+INSERT INTO t1 VALUES (95, 3, 21.372, 'eta', 1)
+INSERT INTO t1 VALUES (96, -2, 0.0, 'x y', 0)
+INSERT INTO t1 VALUES (97, 30, 15.945, NULL, 1)
+INSERT INTO t1 VALUES (98, -10, -35.72, 'epsilon', 1)
+INSERT INTO t1 VALUES (99, -13, 42.572, '', 0)
+INSERT INTO t1 VALUES (100, 17, 1.0, 'o''neil', 0)
+INSERT INTO t1 VALUES (101, 34, -18.453, 'eta', 0)
+INSERT INTO t1 VALUES (102, -6, NULL, '', 0)
+INSERT INTO t1 VALUES (103, -12, NULL, '', 1)
+INSERT INTO t1 VALUES (104, -12, 0.0, 'Alpha', 1)
+INSERT INTO t1 VALUES (105, NULL, NULL, 'eta', 1)
+INSERT INTO t1 VALUES (106, -20, -48.234, 'eta', 1)
+INSERT INTO t1 VALUES (107, 27, -48.893, 'Alpha', 0)
+INSERT INTO t1 VALUES (108, 39, 4.0, 'eta', 1)
+INSERT INTO t1 VALUES (109, 28, 7.618, 'iota', 0)
+INSERT INTO t1 VALUES (110, 16, -1.0, 'gamma', 0)
+INSERT INTO t1 VALUES (111, 15, 35.633, 'Alpha', NULL)
+INSERT INTO t1 VALUES (112, -19, -6.869, 'epsilon', NULL)
+INSERT INTO t1 VALUES (113, 18, NULL, 'eta', NULL)
+INSERT INTO t1 VALUES (114, 11, -12.007, 'x y', NULL)
+INSERT INTO t1 VALUES (115, 1, -1.0, 'x y', NULL)
+INSERT INTO t1 VALUES (116, 37, NULL, 'iota', NULL)
+INSERT INTO t1 VALUES (117, -7, 2.0, 'alpha', 0)
+INSERT INTO t1 VALUES (118, -6, -5.436, 'epsilon', 0)
+INSERT INTO t1 VALUES (119, 20, NULL, 'iota', 1)
+INSERT INTO t1 VALUES (120, -1, NULL, 'epsilon', 1)
+INSERT INTO t1 VALUES (121, -19, 5.0, 'o''neil', NULL)
+INSERT INTO t1 VALUES (122, 6, -33.757, 'iota', NULL)
+INSERT INTO t1 VALUES (123, 35, 4.0, 'Alpha', 1)
+INSERT INTO t1 VALUES (124, 36, 3.0, 'alpha', 1)
+INSERT INTO t1 VALUES (125, 30, 2.0, 'epsilon', 0)
+INSERT INTO t1 VALUES (126, -15, 5.546, 'x y', 1)
+INSERT INTO t1 VALUES (127, -9, 15.533, 'beta', 0)
+INSERT INTO t1 VALUES (128, 23, NULL, 'kappa', 1)
+INSERT INTO t1 VALUES (129, 32, NULL, 'beta', 1)
+INSERT INTO t1 VALUES (130, 7, 28.028, 'alpha', 1)
+INSERT INTO t1 VALUES (131, 18, -28.37, '', NULL)
+INSERT INTO t1 VALUES (132, 37, -1.0, 'mu', 0)
+INSERT INTO t1 VALUES (133, 16, -5.0, 'kappa', 1)
+INSERT INTO t1 VALUES (134, 0, -4.0, 'eta', NULL)
+INSERT INTO t1 VALUES (135, 28, NULL, NULL, 0)
+INSERT INTO t1 VALUES (136, 14, 4.0, 'Alpha', 1)
+INSERT INTO t1 VALUES (137, 28, NULL, 'zeta', NULL)
+INSERT INTO t1 VALUES (138, 1, 14.771, 'lambda', 1)
+INSERT INTO t1 VALUES (139, -15, -46.876, 'lambda', 1)
+INSERT INTO t1 VALUES (140, 26, -37.407, 'epsilon', NULL)
+INSERT INTO t1 VALUES (141, 18, -16.028, 'beta', 1)
+INSERT INTO t1 VALUES (142, 29, 1.0, 'lambda', NULL)
+INSERT INTO t1 VALUES (143, 5, -2.0, 'epsilon', 1)
+INSERT INTO t1 VALUES (144, 33, NULL, 'Alpha', 1)
+INSERT INTO t1 VALUES (145, 10, 1.0, 'o''neil', 1)
+INSERT INTO t1 VALUES (146, 15, -11.442, 'theta', NULL)
+INSERT INTO t1 VALUES (147, 1, -36.856, 'iota', NULL)
+INSERT INTO t1 VALUES (148, -3, 4.0, 'BETA', NULL)
+INSERT INTO t1 VALUES (149, -5, -8.047, NULL, 1)
+INSERT INTO t1 VALUES (150, -19, NULL, 'o''neil', 1)
+INSERT INTO t1 VALUES (151, 3, 5.0, 'iota', 0)
+INSERT INTO t1 VALUES (152, 38, 6.109, 'theta', 0)
+INSERT INTO t1 VALUES (153, 20, 4.0, 'kappa', 0)
+INSERT INTO t1 VALUES (154, -9, NULL, 'mu', 1)
+INSERT INTO t1 VALUES (155, 2, -13.54, 'Alpha', 1)
+INSERT INTO t1 VALUES (156, -3, NULL, 'BETA', 1)
+INSERT INTO t1 VALUES (157, 1, NULL, 'mu', 1)
+INSERT INTO t1 VALUES (158, 8, NULL, 'eta', 0)
+INSERT INTO t1 VALUES (159, -2, 1.0, 'theta', NULL)
+INSERT INTO t1 VALUES (160, -1, 0.0, 'gamma', 1)
+INSERT INTO t1 VALUES (161, 26, 31.043, 'epsilon', 0)
+INSERT INTO t1 VALUES (162, 7, -23.959, 'beta', NULL)
+INSERT INTO t1 VALUES (163, 12, 2.0, 'alpha', NULL)
+INSERT INTO t1 VALUES (164, 19, -19.902, 'delta', 0)
+INSERT INTO t1 VALUES (165, 39, NULL, 'delta', 0)
+INSERT INTO t1 VALUES (166, 2, -3.0, '', 0)
+INSERT INTO t1 VALUES (167, 28, -2.0, 'o''neil', 0)
+INSERT INTO t1 VALUES (168, -15, -3.0, 'alpha', NULL)
+INSERT INTO t1 VALUES (169, -15, NULL, 'o''neil', 0)
+INSERT INTO t1 VALUES (170, 34, NULL, 'beta', NULL)
+INSERT INTO t1 VALUES (171, -13, -1.0, 'Alpha', 1)
+INSERT INTO t1 VALUES (172, 30, -20.541, 'eta', NULL)
+INSERT INTO t1 VALUES (173, -1, -1.0, 'mu', 1)
+INSERT INTO t1 VALUES (174, 2, 48.438, 'iota', 0)
+INSERT INTO t1 VALUES (175, 39, NULL, 'epsilon', 0)
+INSERT INTO t1 VALUES (176, 17, 0.0, 'kappa', 1)
+INSERT INTO t1 VALUES (177, 2, -4.533, 'beta', 1)
+INSERT INTO t1 VALUES (178, -3, NULL, 'kappa', NULL)
+INSERT INTO t1 VALUES (179, 38, NULL, 'mu', NULL)
+INSERT INTO t1 VALUES (180, 5, NULL, 'x y', 1)
+INSERT INTO t1 VALUES (181, 14, -4.0, 'beta', 1)
+INSERT INTO t1 VALUES (182, 2, NULL, 'alpha', NULL)
+INSERT INTO t1 VALUES (183, 22, 4.0, 'eta', 1)
+INSERT INTO t1 VALUES (184, 30, 25.857, 'x y', 1)
+INSERT INTO t1 VALUES (185, 27, 44.58, 'beta', NULL)
+INSERT INTO t1 VALUES (186, 26, 0.0, 'kappa', 0)
+INSERT INTO t1 VALUES (187, 9, 49.372, 'Alpha', 1)
+INSERT INTO t1 VALUES (188, 35, NULL, 'zeta', 0)
+INSERT INTO t1 VALUES (189, NULL, 1.0, NULL, 0)
+INSERT INTO t1 VALUES (190, NULL, -5.0, 'alpha', 1)
+INSERT INTO t1 VALUES (191, 17, NULL, 'BETA', NULL)
+INSERT INTO t1 VALUES (192, 36, -2.0, 'gamma', 0)
+INSERT INTO t1 VALUES (193, NULL, -29.022, 'mu', 1)
+INSERT INTO t1 VALUES (194, -20, -3.0, 'gamma', 0)
+INSERT INTO t1 VALUES (195, -15, NULL, 'gamma', 0)
+INSERT INTO t1 VALUES (196, 34, 1.0, 'mu', NULL)
+INSERT INTO t1 VALUES (197, 25, -17.093, 'alpha', NULL)
+INSERT INTO t1 VALUES (198, 36, -8.181, 'eta', 0)
+INSERT INTO t1 VALUES (199, 16, 46.968, 'x y', 1)
+INSERT INTO t1 VALUES (200, 2, 5.0, 'kappa', 1)
+INSERT INTO t1 VALUES (201, 15, -4.0, 'theta', 0)
+INSERT INTO t1 VALUES (202, 2, NULL, 'delta', NULL)
+INSERT INTO t1 VALUES (203, 29, 36.915, 'iota', 0)
+INSERT INTO t1 VALUES (204, 11, 7.911, 'beta', 1)
+INSERT INTO t1 VALUES (205, 16, 5.144, 'kappa', 0)
+INSERT INTO t1 VALUES (206, 12, NULL, 'eta', NULL)
+INSERT INTO t1 VALUES (207, -8, -40.983, 'lambda', 1)
+INSERT INTO t1 VALUES (208, 0, -1.0, 'zeta', 1)
+INSERT INTO t1 VALUES (209, 32, NULL, 'lambda', 0)
+INSERT INTO t1 VALUES (210, -4, 38.658, 'alpha', 1)
+INSERT INTO t1 VALUES (211, 8, NULL, 'zeta', NULL)
+INSERT INTO t1 VALUES (212, 20, 39.529, 'x y', 1)
+INSERT INTO t1 VALUES (213, 6, 30.504, 'o''neil', NULL)
+INSERT INTO t1 VALUES (214, 11, NULL, 'kappa', 0)
+INSERT INTO t1 VALUES (215, -15, -3.881, 'o''neil', 0)
+INSERT INTO t1 VALUES (216, 23, 42.202, 'beta', 0)
+INSERT INTO t1 VALUES (217, -7, 3.0, 'iota', 1)
+INSERT INTO t1 VALUES (218, 35, 28.242, 'o''neil', 1)
+INSERT INTO t1 VALUES (219, 38, NULL, 'eta', 0)
+INSERT INTO t1 VALUES (220, 12, 4.044, 'gamma', NULL)
+INSERT INTO t1 VALUES (221, 37, NULL, 'mu', 0)
+INSERT INTO t1 VALUES (222, -6, -3.0, 'zeta', NULL)
+INSERT INTO t1 VALUES (223, -13, -4.0, NULL, 0)
+INSERT INTO t1 VALUES (224, -4, NULL, 'iota', 0)
+INSERT INTO t1 VALUES (225, -1, NULL, 'epsilon', NULL)
+INSERT INTO t1 VALUES (226, 13, NULL, 'kappa', NULL)
+INSERT INTO t1 VALUES (227, -13, -0.621, 'lambda', NULL)
+INSERT INTO t1 VALUES (228, -7, -1.0, 'lambda', 1)
+INSERT INTO t1 VALUES (229, 30, NULL, '', 0)
+INSERT INTO t1 VALUES (230, -16, -13.796, 'mu', NULL)
+INSERT INTO t1 VALUES (231, -9, 33.967, 'epsilon', NULL)
+INSERT INTO t1 VALUES (232, 16, -1.0, 'BETA', 0)
+INSERT INTO t1 VALUES (233, 6, NULL, 'beta', 0)
+INSERT INTO t1 VALUES (234, -2, NULL, 'alpha', NULL)
+INSERT INTO t1 VALUES (235, 23, 2.0, 'theta', NULL)
+INSERT INTO t1 VALUES (236, -5, NULL, 'gamma', 0)
+INSERT INTO t1 VALUES (237, 16, NULL, 'BETA', 0)
+INSERT INTO t1 VALUES (238, 15, -40.158, 'gamma', 0)
+INSERT INTO t1 VALUES (239, -11, 3.0, 'delta', 0)
+INSERT INTO t1 VALUES (240, 12, NULL, 'x y', NULL)
+INSERT INTO t1 VALUES (241, 18, 38.516, 'lambda', NULL)
+INSERT INTO t1 VALUES (242, NULL, NULL, 'delta', 1)
+INSERT INTO t1 VALUES (243, 31, NULL, 'iota', 0)
+INSERT INTO t1 VALUES (244, 26, 13.687, 'beta', 0)
+INSERT INTO t1 VALUES (245, -4, 18.562, 'delta', NULL)
+INSERT INTO t1 VALUES (246, -19, -2.0, 'alpha', 1)
+INSERT INTO t1 VALUES (247, -12, -40.421, 'x y', 1)
+INSERT INTO t1 VALUES (248, 36, 0.0, 'mu', 1)
+INSERT INTO t1 VALUES (249, -18, -6.38, 'epsilon', NULL)
+INSERT INTO t1 VALUES (250, 14, 23.635, 'beta', 0)
+INSERT INTO t1 VALUES (251, 12, 36.768, '', 1)
+INSERT INTO t1 VALUES (252, -6, NULL, 'mu', 0)
+INSERT INTO t1 VALUES (253, 17, 31.866, 'gamma', 0)
+INSERT INTO t1 VALUES (254, 31, 38.108, 'gamma', 0)
+INSERT INTO t1 VALUES (255, 36, -1.0, 'gamma', 0)
+INSERT INTO t1 VALUES (256, 25, -1.0, 'lambda', 0)
+INSERT INTO t1 VALUES (257, -11, -2.0, '', NULL)
+INSERT INTO t1 VALUES (258, 3, NULL, 'lambda', 1)
+INSERT INTO t1 VALUES (259, 25, NULL, 'BETA', NULL)
+INSERT INTO t1 VALUES (260, 24, 48.36, 'gamma', 1)
+INSERT INTO t1 VALUES (261, -1, -37.913, 'lambda', 1)
+INSERT INTO t1 VALUES (262, 6, -31.006, 'theta', 0)
+INSERT INTO t1 VALUES (263, 12, -10.168, 'eta', NULL)
+INSERT INTO t1 VALUES (264, 38, -7.947, 'o''neil', 0)
+INSERT INTO t1 VALUES (265, 12, -19.251, 'x y', 1)
+INSERT INTO t1 VALUES (266, -4, 0.0, 'mu', NULL)
+INSERT INTO t1 VALUES (267, 28, 4.0, 'x y', NULL)
+INSERT INTO t1 VALUES (268, 34, NULL, 'beta', 0)
+INSERT INTO t1 VALUES (269, -1, NULL, 'gamma', 0)
+INSERT INTO t1 VALUES (270, 37, 3.0, 'kappa', 0)
+INSERT INTO t1 VALUES (271, 6, NULL, 'Alpha', 0)
+INSERT INTO t1 VALUES (272, 29, 47.509, 'theta', 1)
+INSERT INTO t1 VALUES (273, 31, 0.0, 'gamma', 0)
+INSERT INTO t1 VALUES (274, -10, -48.055, NULL, 1)
+INSERT INTO t1 VALUES (275, 14, NULL, 'theta', NULL)
+INSERT INTO t1 VALUES (276, 39, NULL, 'alpha', 1)
+INSERT INTO t1 VALUES (277, 20, 1.0, 'alpha', NULL)
+INSERT INTO t1 VALUES (278, 19, 47.346, 'alpha', 0)
+INSERT INTO t1 VALUES (279, 25, -14.688, 'x y', 1)
+INSERT INTO t1 VALUES (280, -12, NULL, 'Alpha', 1)
+INSERT INTO t1 VALUES (281, 10, -23.475, 'epsilon', NULL)
+INSERT INTO t1 VALUES (282, 4, -4.0, 'BETA', NULL)
+INSERT INTO t1 VALUES (283, -17, -2.0, 'mu', 1)
+INSERT INTO t1 VALUES (284, 35, NULL, '', NULL)
+INSERT INTO t1 VALUES (285, 28, 0.0, 'iota', 1)
+INSERT INTO t1 VALUES (286, 32, NULL, '', 1)
+INSERT INTO t1 VALUES (287, 27, -3.0, 'theta', NULL)
+INSERT INTO t1 VALUES (288, 15, 29.725, 'delta', NULL)
+INSERT INTO t1 VALUES (289, -20, NULL, NULL, NULL)
+INSERT INTO t1 VALUES (290, 5, 34.772, 'lambda', NULL)
+INSERT INTO t1 VALUES (291, 31, -0.636, 'lambda', 1)
+INSERT INTO t1 VALUES (292, 1, -0.205, 'gamma', 0)
+INSERT INTO t1 VALUES (293, 21, NULL, 'BETA', 1)
+INSERT INTO t1 VALUES (294, 7, -23.496, '', 0)
+INSERT INTO t1 VALUES (295, 26, 11.979, 'theta', 0)
+INSERT INTO t1 VALUES (296, 14, 4.0, 'epsilon', 1)
+INSERT INTO t1 VALUES (297, -18, 23.817, '', NULL)
+INSERT INTO t1 VALUES (298, 24, -11.769, 'o''neil', 1)
+INSERT INTO t1 VALUES (299, 24, -2.0, 'mu', 1)
+INSERT INTO t1 VALUES (300, 32, 33.028, '', 1)
+INSERT INTO t2 (k, w) VALUES ('key00', NULL)
+INSERT INTO t2 (k, w) VALUES ('key01', NULL)
+INSERT INTO t2 (k, w) VALUES ('key02', 'w2')
+INSERT INTO t2 (k, w) VALUES ('key03', 'w3')
+INSERT INTO t2 (k, w) VALUES ('key04', NULL)
+INSERT INTO t2 (k, w) VALUES ('key05', NULL)
+INSERT INTO t2 (k, w) VALUES ('key06', NULL)
+INSERT INTO t2 (k, w) VALUES ('key07', NULL)
+INSERT INTO t2 (k, w) VALUES ('key08', 'w8')
+INSERT INTO t2 (k, w) VALUES ('key09', 'w9')
+INSERT INTO t2 (k, w) VALUES ('key10', 'w10')
+INSERT INTO t2 (k, w) VALUES ('key11', NULL)
+INSERT INTO t2 (k, w) VALUES ('key12', NULL)
+INSERT INTO t2 (k, w) VALUES ('key13', NULL)
+INSERT INTO t2 (k, w) VALUES ('key14', 'w14')
+INSERT INTO t2 (k, w) VALUES ('key15', 'w15')
+INSERT INTO t2 (k, w) VALUES ('key16', NULL)
+INSERT INTO t2 (k, w) VALUES ('key17', NULL)
+INSERT INTO t2 (k, w) VALUES ('key18', NULL)
+INSERT INTO t2 (k, w) VALUES ('key19', NULL)
+INSERT INTO t2 (k, w) VALUES ('key20', NULL)
+INSERT INTO t2 (k, w) VALUES ('key21', NULL)
+INSERT INTO t2 (k, w) VALUES ('key22', 'w22')
+INSERT INTO t2 (k, w) VALUES ('key23', 'w23')
+INSERT INTO t2 (k, w) VALUES ('key24', NULL)
+INSERT INTO t2 (k, w) VALUES ('key25', NULL)
+INSERT INTO t2 (k, w) VALUES ('key26', 'w26')
+INSERT INTO t2 (k, w) VALUES ('key27', 'w27')
+INSERT INTO t2 (k, w) VALUES ('key28', 'w28')
+INSERT INTO t2 (k, w) VALUES ('key29', NULL)
+INSERT INTO t2 (k, w) VALUES ('key30', NULL)
+INSERT INTO t2 (k, w) VALUES ('key31', 'w31')
+INSERT INTO t2 (k, w) VALUES ('key32', 'w32')
+INSERT INTO t2 (k, w) VALUES ('key33', 'w33')
+INSERT INTO t2 (k, w) VALUES ('key34', NULL)
+INSERT INTO t2 (k, w) VALUES ('key35', 'w35')
+INSERT INTO t2 (k, w) VALUES ('key36', 'w36')
+INSERT INTO t2 (k, w) VALUES ('key37', NULL)
+INSERT INTO t2 (k, w) VALUES ('key38', 'w38')
+INSERT INTO t2 (k, w) VALUES ('key39', NULL)
+INSERT INTO t2 VALUES ('explicit', 99, 'wx')
+INSERT INTO t3 VALUES (NULL, 1, 'BETA')
+INSERT INTO t3 VALUES (1, 3, 'epsilon')
+INSERT INTO t3 VALUES (NULL, 3, 'theta')
+INSERT INTO t3 VALUES (NULL, 3, 'delta')
+INSERT INTO t3 VALUES (NULL, 0, 'epsilon')
+INSERT INTO t3 VALUES (4, 3, 'lambda')
+INSERT INTO t3 VALUES (NULL, 3, 'beta')
+INSERT INTO t3 VALUES (NULL, 0, 'o''neil')
+INSERT INTO t3 VALUES (3, 2, 'BETA')
+INSERT INTO t3 VALUES (2, 1, 'zeta')
+INSERT INTO t3 VALUES (2, 1, '')
+INSERT INTO t3 VALUES (NULL, 2, 'delta')
+INSERT INTO t3 VALUES (0, 3, 'lambda')
+INSERT INTO t3 VALUES (3, 3, 'beta')
+INSERT INTO t3 VALUES (2, 2, 'epsilon')
+INSERT INTO t3 VALUES (NULL, 0, 'beta')
+INSERT INTO t3 VALUES (NULL, 0, 'iota')
+INSERT INTO t3 VALUES (2, 1, 'iota')
+INSERT INTO t3 VALUES (2, 0, 'delta')
+INSERT INTO t3 VALUES (0, 2, 'kappa')
+INSERT INTO t3 VALUES (NULL, 0, 'epsilon')
+INSERT INTO t3 VALUES (1, 2, 'alpha')
+INSERT INTO t3 VALUES (NULL, 0, 'lambda')
+INSERT INTO t3 VALUES (NULL, 3, 'o''neil')
+INSERT INTO t3 VALUES (NULL, 0, 'delta')
+INSERT INTO t3 VALUES (0, 2, 'iota')
+INSERT INTO t3 VALUES (NULL, 2, 'gamma')
+INSERT INTO t3 VALUES (NULL, 2, '')
+INSERT INTO t3 VALUES (NULL, 2, 'gamma')
+INSERT INTO t3 VALUES (NULL, 3, '')
+INSERT INTO t3 VALUES (4, 0, 'beta')
+INSERT INTO t3 VALUES (0, 2, 'eta')
+INSERT INTO t3 VALUES (1, 1, 'beta')
+INSERT INTO t3 VALUES (0, 0, 'theta')
+INSERT INTO t3 VALUES (0, 2, 'zeta')
+INSERT INTO t3 VALUES (NULL, 0, 'o''neil')
+INSERT INTO t3 VALUES (NULL, 1, 'eta')
+INSERT INTO t3 VALUES (NULL, 3, 'alpha')
+INSERT INTO t3 VALUES (3, 3, 'lambda')
+INSERT INTO t3 VALUES (NULL, 1, 'lambda')
+INSERT INTO t3 VALUES (NULL, 1, 'kappa')
+INSERT INTO t3 VALUES (5, 3, 'BETA')
+INSERT INTO t3 VALUES (4, 2, 'Alpha')
+INSERT INTO t3 VALUES (NULL, 2, 'kappa')
+INSERT INTO t3 VALUES (5, 1, 'theta')
+INSERT INTO t3 VALUES (NULL, 2, '')
+INSERT INTO t3 VALUES (2, 1, 'epsilon')
+INSERT INTO t3 VALUES (2, 1, '')
+INSERT INTO t3 VALUES (1, 0, 'x y')
+INSERT INTO t3 VALUES (NULL, 1, 'BETA')
+INSERT INTO t3 VALUES (0, 2, 'epsilon')
+INSERT INTO t3 VALUES (NULL, 2, 'gamma')
+INSERT INTO t3 VALUES (NULL, 1, 'kappa')
+INSERT INTO t3 VALUES (NULL, 1, 'theta')
+INSERT INTO t3 VALUES (2, 2, 'mu')
+INSERT INTO t3 VALUES (NULL, 0, 'Alpha')
+INSERT INTO t3 VALUES (NULL, 0, 'o''neil')
+INSERT INTO t3 VALUES (NULL, 3, '')
+INSERT INTO t3 VALUES (NULL, 2, 'o''neil')
+INSERT INTO t3 VALUES (2, 0, 'eta')
+INSERT INTO t1 VALUES (1, 1, 1.0, 'dup', 0)
+INSERT INTO t2 VALUES ('key00', 1, 'zzz')
+INSERT INTO t2 (k, w) VALUES ('newkey', 'wx')
+INSERT INTO t2 VALUES ('nn', NULL, 'q')
+INSERT INTO t2 (k, w) VALUES ('ok1', NULL)
+INSERT INTO t2 (k, w) VALUES ('ok2', NULL)
+SELECT * FROM t1 ORDER BY id LIMIT 20
+SELECT id, a, c FROM t1 WHERE a IS NULL ORDER BY id
+SELECT id FROM t1 WHERE a IS NOT NULL AND b IS NOT NULL ORDER BY id
+SELECT DISTINCT c FROM t1 ORDER BY c
+SELECT DISTINCT a, d FROM t1 ORDER BY a, d
+SELECT id, a + 1, a * 2, a - b, a / 3, a % 4 FROM t1 ORDER BY id LIMIT 60
+SELECT id, b / 2, b * b, -b FROM t1 ORDER BY id LIMIT 60
+SELECT id, c || '!' , c || a FROM t1 ORDER BY id LIMIT 40
+SELECT id, length(c), upper(c), lower(c), substr(c, 2, 3), substr(c, -2) FROM t1 ORDER BY id LIMIT 60
+SELECT id, coalesce(a, -1), coalesce(c, 'none'), ifnull(b, 0.5), nullif(a, 5), abs(a) FROM t1 ORDER BY id LIMIT 80
+SELECT id, typeof(a), typeof(b), typeof(c), typeof(d) FROM t1 ORDER BY id LIMIT 30
+SELECT id FROM t1 WHERE c LIKE 'a%' ORDER BY id
+SELECT id FROM t1 WHERE c LIKE '%a' ORDER BY id
+SELECT id FROM t1 WHERE c LIKE '_eta' ORDER BY id
+SELECT id FROM t1 WHERE c NOT LIKE '%a%' ORDER BY id
+SELECT id FROM t1 WHERE a IN (1, 2, 3, NULL) ORDER BY id
+SELECT id FROM t1 WHERE a NOT IN (1, 2, 3) ORDER BY id
+SELECT id FROM t1 WHERE a BETWEEN 0 AND 10 ORDER BY id
+SELECT id FROM t1 WHERE a NOT BETWEEN 0 AND 10 ORDER BY id
+SELECT id FROM t1 WHERE NOT (a > 5 OR b < 0) ORDER BY id
+SELECT id FROM t1 WHERE a > 5 AND (b < 0 OR c = 'beta') ORDER BY id
+SELECT id, CASE WHEN a > 10 THEN 'big' WHEN a > 0 THEN 'small' ELSE 'neg' END FROM t1 ORDER BY id LIMIT 50
+SELECT id FROM t1 ORDER BY a, id
+SELECT id FROM t1 ORDER BY a DESC, id DESC
+SELECT id FROM t1 ORDER BY c, b, id
+SELECT id FROM t1 ORDER BY id DESC LIMIT 10 OFFSET 5
+SELECT id FROM t1 ORDER BY id LIMIT 0
+SELECT id FROM t1 ORDER BY id LIMIT 5 OFFSET 1000
+SELECT id, a AS x FROM t1 ORDER BY x, id LIMIT 30
+SELECT id, a FROM t1 ORDER BY 2, 1 LIMIT 30
+SELECT * FROM t2 ORDER BY k
+SELECT k, w FROM t2 WHERE w IS NULL ORDER BY k
+SELECT * FROM t3 ORDER BY rowid
+SELECT rowid, x, y FROM t3 WHERE rowid BETWEEN 10 AND 20 ORDER BY rowid
+SELECT x, y, z FROM t3 WHERE x = y ORDER BY rowid
+SELECT 1, 2.5, 'abc', NULL, 1 + 2 * 3, 7 / 2, 7 % 3, -7 / 2, 7.0 / 2
+SELECT 1 = 1, 1 = 2, NULL = NULL, NULL IS NULL, 1 < 2, 'a' < 'b', 2 > 1.5
+SELECT NULL AND 0, NULL AND 1, NULL OR 1, NULL OR 0, NOT NULL, 1 IN (1, 2), 5 IN (1, NULL)
+SELECT id FROM t1 WHERE id = 150
+SELECT id, a FROM t1 WHERE id >= 290 ORDER BY id
+SELECT id FROM t1 WHERE id > 10 AND id <= 20 ORDER BY id
+SELECT id FROM t1 WHERE id < 5 ORDER BY id
+SELECT id FROM t1 WHERE 100 > id AND id >= 95 ORDER BY id
+SELECT id FROM t1 WHERE id = 1.0 OR id = 2
+SELECT id FROM t1 WHERE id BETWEEN 40 AND 45 ORDER BY id DESC
+SELECT * FROM t1 WHERE 1 = 0
+SELECT * FROM nosuchtable
+SELECT nosuchcol FROM t1
+SELECT id, c, b FROM t1 WHERE id > 286 ORDER BY id
+SELECT id FROM t1 WHERE c = 'eta' ORDER BY id
+SELECT id, a FROM t1 WHERE (id = 159 AND ((c > 'zeta' OR a < 5) AND c <> 'theta')) ORDER BY id
+SELECT id, a FROM t1 WHERE c > 'zeta' ORDER BY id
+SELECT * FROM t1 WHERE (((c = 'gamma' OR b < 10) AND (a <= 0 AND id <= 68)) OR NOT (c IS NULL OR a <= 24)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (b <> 10 OR (b = 10 AND (b = 1.5 AND a >= 1))) ORDER BY id
+SELECT id FROM t1 WHERE (((id > 192 AND a > 27) OR (a < -4 OR b <> -2.25)) OR a > -8) ORDER BY id LIMIT 12 OFFSET 11
+SELECT id, a FROM t1 WHERE (c < '' OR c < 'beta') ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE id = 134 ORDER BY id
+SELECT id FROM t1 WHERE id < 283 ORDER BY id LIMIT 22 OFFSET 0
+SELECT id FROM t1 WHERE ((NOT (a >= 30 OR a <> -9) OR NOT (a <> 16 OR id = 48)) AND ((a IN (1, 3) OR a = -9) AND c <> 'Alpha')) ORDER BY id LIMIT 22 OFFSET 8
+SELECT id, a FROM t1 WHERE (((d = 0 AND b >= 0) AND (a < -3 AND b > 1.5)) AND (NOT (d IS NULL AND a >= -8) AND a IN (10, 7, -4, 2))) ORDER BY id LIMIT 10
+SELECT id FROM t1 WHERE ((id <= 127 OR NOT (c IS NOT NULL OR b <= -2.25)) AND id IS NOT NULL) ORDER BY id
+SELECT id FROM t1 WHERE (NOT ((d IS NULL OR a IN (14, 13, 7, 11)) AND b IS NOT NULL) OR id <> 194) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE d IS NOT NULL ORDER BY id LIMIT 17 OFFSET 0
+SELECT * FROM t1 WHERE NOT (id <> 157 OR (a > 16 OR (a NOT IN (13, -4, 2, 6) OR a IS NOT NULL))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (c > 'x y' AND ((a >= -1 AND b >= 1.5) OR NOT (b <> 0 OR a NOT IN (-2, 1)))) ORDER BY id
+SELECT id, a FROM t1 WHERE a <> 2 ORDER BY id
+SELECT id, c, b FROM t1 WHERE (a > 25 OR a >= 27) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (d = 1 OR (NOT (b <> 10 OR a <> 19) AND b > 10)) ORDER BY id
+SELECT id, a FROM t1 WHERE c > 'eta' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE d = 0 ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE NOT (((b <= 0 OR a > 10) AND NOT (d = 1 OR b <= 0)) AND (b > 10 AND (a < 15 OR c > 'o''neil'))) ORDER BY id
+SELECT id FROM t1 WHERE d = 1 ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((b >= 0 AND b >= 0) OR (b = -2.25 AND c < 'theta')) AND a = -3) ORDER BY id LIMIT 19 OFFSET 14
+SELECT * FROM t1 WHERE (a > 6 OR a >= 11) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (((d = 1 OR id > 265) OR (a <> 23 OR a = 13)) OR c < 'mu') ORDER BY id LIMIT 6 OFFSET 15
+SELECT id, a FROM t1 WHERE a <= 26 ORDER BY id LIMIT 25 OFFSET 2
+SELECT id, a + 1, b * 2 FROM t1 WHERE a >= 2 ORDER BY id LIMIT 25 OFFSET 13
+SELECT * FROM t1 WHERE c < 'BETA' ORDER BY id
+SELECT * FROM t1 WHERE (b > -2.25 OR NOT ((c <> '' AND a <= 27) AND (d = 0 AND a <> -1))) ORDER BY id LIMIT 9 OFFSET 1
+SELECT * FROM t1 WHERE (id IS NULL AND id <> 300) ORDER BY id
+SELECT * FROM t1 WHERE NOT (a IS NULL AND ((id >= 120 AND c < 'gamma') AND (a > -4 OR a < 28))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (a NOT IN (6, 10, 5, 3) AND b > 0) ORDER BY id LIMIT 26 OFFSET 14
+SELECT id, a + 1, b * 2 FROM t1 WHERE ((d = 0 AND c IS NULL) OR (b < 1.5 AND (d = 1 OR a IS NOT NULL))) ORDER BY id
+SELECT id, a FROM t1 WHERE (c > 'alpha' OR ((id = 270 OR b <> -2.25) OR b <= 1.5)) ORDER BY id LIMIT 29
+SELECT id FROM t1 WHERE (((id <= 25 OR a <= 11) OR (c < 'Alpha' OR id <> 68)) OR ((a <= 4 OR a < 20) OR (d IS NULL AND a <> 13))) ORDER BY id
+SELECT * FROM t1 WHERE (((b < 1.5 OR a >= 10) OR d = 1) AND (c > 'gamma' AND a <> -10)) ORDER BY id
+SELECT * FROM t1 WHERE NOT ((d = 0 OR (d = 0 AND a > 11)) OR NOT (c > 'x y' AND c <> 'epsilon')) ORDER BY id
+SELECT id, a FROM t1 WHERE (id IS NOT NULL OR a < 19) ORDER BY id
+SELECT id, c, b FROM t1 WHERE d = 1 ORDER BY id
+SELECT * FROM t1 WHERE (NOT ((id = 245 OR a >= -5) OR NOT (b <> -2.25 OR a >= 4)) AND NOT (NOT (c <> 'BETA' OR c <> 'beta') AND (d = 1 OR a = 18))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((a NOT IN (14) AND c = 'Alpha') AND (a <> 15 OR a <= 15)) AND b <= -2.25) ORDER BY id
+SELECT id, c, b FROM t1 WHERE NOT (c <> 'zeta' AND (b = 0 AND (c = 'lambda' AND c <> 'mu'))) ORDER BY id LIMIT 19
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((d IS NULL OR c < 'x y') AND NOT (b = 1.5 OR b < -2.25)) AND b < 1.5) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (a > -6 AND (a <> 30 OR c > 'epsilon')) ORDER BY id LIMIT 1
+SELECT id, a + 1, b * 2 FROM t1 WHERE id IS NULL ORDER BY id
+SELECT id, c, b FROM t1 WHERE id <= 4 ORDER BY id
+SELECT id FROM t1 WHERE ((d = 1 AND (a IN (3, 12, -5, 3) AND id IS NOT NULL)) OR (a <> 22 OR (a = -2 AND a IS NOT NULL))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE NOT (NOT ((id >= 67 AND a NOT IN (12, 6, 7)) AND NOT (a = -4 OR a > 9)) OR (b >= 0 AND b < 10)) ORDER BY id LIMIT 21 OFFSET 11
+SELECT * FROM t1 WHERE ((a = 23 AND (b <> 1.5 OR b <> 10)) AND a > 9) ORDER BY id
+SELECT id FROM t1 WHERE ((a NOT IN (14, 11, 5) AND b < 1.5) AND ((c < 'iota' OR a >= -7) OR c > 'Alpha')) ORDER BY id
+SELECT * FROM t1 WHERE (((d = 0 AND a = -4) OR a IN (-3, 15)) OR a IN (-3, 1, 3)) ORDER BY id LIMIT 24
+SELECT id, a + 1, b * 2 FROM t1 WHERE c > 'beta' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE ((a <= 23 AND c <> 'iota') AND (NOT (b <> 0 OR a < 11) AND a IN (-2, 10))) ORDER BY id LIMIT 12 OFFSET 12
+SELECT id, a + 1, b * 2 FROM t1 WHERE NOT (a > 28 OR (a >= 26 OR NOT (a < 19 OR a >= 2))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE b = 10 ORDER BY id LIMIT 27
+SELECT id, a + 1, b * 2 FROM t1 WHERE ((a = 15 OR a <= 22) AND NOT (NOT (b <> -2.25 AND a <> 11) OR (a IN (4, 6, -5, -1) AND c > 'o''neil'))) ORDER BY id
+SELECT id, a FROM t1 WHERE (a IN (13) OR (b < 0 AND (a <> -2 OR a < 8))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (a < 0 AND (NOT (c > 'x y' AND a IS NULL) OR (id IS NULL OR c = 'delta'))) ORDER BY id LIMIT 18 OFFSET 1
+SELECT id, a + 1, b * 2 FROM t1 WHERE (a >= 7 AND ((a NOT IN (9) OR c = 'mu') OR (c <> 'mu' AND a < 2))) ORDER BY id
+SELECT id, a FROM t1 WHERE a >= -4 ORDER BY id
+SELECT id FROM t1 WHERE ((a = 26 AND a NOT IN (2, 3)) AND c = 'BETA') ORDER BY id
+SELECT id, a FROM t1 WHERE ((b < 0 OR d = 0) OR (NOT (b < -2.25 OR a NOT IN (-2, 12)) OR (a IN (10, 5) OR a < 13))) ORDER BY id
+SELECT id, a FROM t1 WHERE a > 15 ORDER BY id LIMIT 5
+SELECT id, c, b FROM t1 WHERE (b >= 0 AND ((d IS NOT NULL AND d = 1) OR (a <= 8 AND b >= 1.5))) ORDER BY id
+SELECT id FROM t1 WHERE NOT (((a = -2 AND a < 12) AND a >= 27) OR ((b IS NOT NULL OR a IN (-1, 2)) OR c = 'zeta')) ORDER BY id
+SELECT id FROM t1 WHERE a > -9 ORDER BY id LIMIT 21
+SELECT id, a + 1, b * 2 FROM t1 WHERE c <> 'delta' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE c > 'delta' ORDER BY id LIMIT 9 OFFSET 13
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((a <> -5 OR a IN (5, -2, 14)) OR a <> 19) AND NOT ((a < -10 AND d = 0) AND NOT (a < -5 AND id < 107))) ORDER BY id
+SELECT * FROM t1 WHERE a = 18 ORDER BY id
+SELECT id, a FROM t1 WHERE ((a NOT IN (13, -3) OR a <> 26) OR (id <= 24 OR b = 10)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE b < 10 ORDER BY id LIMIT 22
+SELECT id, a + 1, b * 2 FROM t1 WHERE id = 24 ORDER BY id
+SELECT id FROM t1 WHERE c > 'kappa' ORDER BY id
+SELECT * FROM t1 WHERE d = 1 ORDER BY id LIMIT 27 OFFSET 9
+SELECT id, a FROM t1 WHERE ((NOT (a >= 4 OR a > -8) OR (id IS NOT NULL AND d = 0)) OR (NOT (id > 157 OR d = 1) AND d = 0)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (c > 'BETA' AND ((c = 'o''neil' AND b IS NOT NULL) OR (id IS NULL AND id >= 168))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE NOT (((a >= 3 AND d = 1) AND NOT (d = 0 OR d = 0)) AND (a >= 15 AND (d = 1 AND a > 30))) ORDER BY id
+SELECT id, a FROM t1 WHERE ((c <> 'epsilon' OR b <> 1.5) OR a < 25) ORDER BY id LIMIT 3
+SELECT * FROM t1 WHERE a >= 4 ORDER BY id LIMIT 4
+SELECT id FROM t1 WHERE (NOT (a <= -6 AND a <= 2) OR a < 21) ORDER BY id
+SELECT * FROM t1 WHERE NOT (a > -9 OR (NOT (a >= -10 AND a <= 24) OR id <> 123)) ORDER BY id
+SELECT * FROM t1 WHERE (NOT ((a <= 27 OR b = 10) AND (c < 'beta' OR id IS NULL)) AND ((b > 1.5 OR id >= 260) OR (d = 1 OR c IS NOT NULL))) ORDER BY id
+SELECT * FROM t1 WHERE (((id IS NOT NULL AND a <= 26) AND (a >= 9 AND b >= 10)) AND a >= 10) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((a <= 26 AND a < 16) OR (b >= -2.25 OR c < 'kappa')) OR NOT (a <> 5 AND a <> 28)) ORDER BY id LIMIT 2
+SELECT id, a + 1, b * 2 FROM t1 WHERE (NOT ((id IS NOT NULL AND c > 'zeta') AND a <= -2) AND (c > 'theta' AND (id <> 55 OR a >= 22))) ORDER BY id
+SELECT id, a FROM t1 WHERE (b > 10 AND NOT (a NOT IN (-3, -2) AND (a >= 30 AND a <> 17))) ORDER BY id
+SELECT id, a FROM t1 WHERE c IS NOT NULL ORDER BY id LIMIT 3 OFFSET 9
+SELECT id, c, b FROM t1 WHERE c <> 'gamma' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE ((NOT (d IS NOT NULL AND d = 0) AND a IN (8)) AND b = 1.5) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (a <= 13 OR ((a = 8 AND a <> 9) AND d = 1)) ORDER BY id
+SELECT * FROM t1 WHERE (a <= 3 OR b = 1.5) ORDER BY id
+SELECT * FROM t1 WHERE ((a <= 29 OR a = 20) AND a IN (6, 13, -1)) ORDER BY id
+SELECT id FROM t1 WHERE a <> 21 ORDER BY id
+SELECT id, a FROM t1 WHERE a < -1 ORDER BY id
+SELECT id FROM t1 WHERE NOT (((c = '' OR id IS NOT NULL) OR (id IS NOT NULL OR b <= 10)) AND ((id >= 211 AND a > 29) AND a >= 27)) ORDER BY id
+SELECT * FROM t1 WHERE (((c <> 'delta' OR id = 40) AND (c < 'iota' OR id = 112)) AND ((d = 1 OR c = 'gamma') AND (c <> 'BETA' AND c < ''))) ORDER BY id LIMIT 11 OFFSET 14
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((b <> 0 AND a NOT IN (11, 9, 8)) AND a < 0) AND ((d = 1 OR a > -10) AND a IN (9))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE a <> 7 ORDER BY id
+SELECT id, a FROM t1 WHERE ((a > 30 OR id <= 56) OR id IS NOT NULL) ORDER BY id LIMIT 11
+SELECT id FROM t1 WHERE b = -2.25 ORDER BY id
+SELECT id FROM t1 WHERE ((a < 9 OR d = 1) AND ((id IS NULL AND d IS NOT NULL) AND (a > 25 AND c = 'zeta'))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (((d = 0 AND a <> 3) AND (id IS NULL AND c > 'o''neil')) OR (b <= 1.5 OR c = 'gamma')) ORDER BY id
+SELECT id, c, b FROM t1 WHERE b <= 10 ORDER BY id
+SELECT * FROM t1 WHERE a < 7 ORDER BY id
+SELECT * FROM t1 WHERE (b <= 10 OR NOT (NOT (a >= -6 AND id < 16) AND (a >= 9 OR a IN (14, 13, 13, -3)))) ORDER BY id
+SELECT id, a FROM t1 WHERE ((a NOT IN (8, -1, -4, 13) OR a IN (0, -4, 3, 0)) OR ((c < 'zeta' AND d = 0) AND a IS NULL)) ORDER BY id
+SELECT * FROM t1 WHERE NOT (((a < 6 OR b < -2.25) OR (b IS NOT NULL AND a IS NULL)) OR ((b <> -2.25 AND b <> -2.25) OR id IS NOT NULL)) ORDER BY id
+SELECT id, a FROM t1 WHERE c < 'zeta' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE a IN (3, -2, -5) ORDER BY id LIMIT 4 OFFSET 16
+SELECT * FROM t1 WHERE id <> 268 ORDER BY id
+SELECT id FROM t1 WHERE (((b >= 10 OR a <= 12) OR b > 0) OR a >= -8) ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((NOT (id = 114 AND c < 'theta') OR (a <> -5 AND a > 16)) AND (a < 6 AND NOT (a = 14 AND b = 10))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE NOT (a < -3 AND ((id IS NOT NULL OR a > -3) OR (b > -2.25 AND b <= 0))) ORDER BY id
+SELECT * FROM t1 WHERE (a <= 15 AND (d = 0 AND a = 23)) ORDER BY id
+SELECT id FROM t1 WHERE (a >= 30 OR a < 29) ORDER BY id LIMIT 17 OFFSET 19
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((a > 12 OR a = -2) OR (b <> 10 AND a <> 28)) AND ((c <> 'gamma' AND id <= 74) AND a = -4)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE b <= 10 ORDER BY id LIMIT 5
+SELECT id FROM t1 WHERE NOT (((c IS NOT NULL AND a >= 19) OR (a NOT IN (5) AND a < 7)) OR a > 4) ORDER BY id
+SELECT id, c, b FROM t1 WHERE (NOT (b <= 10 OR (c < 'Alpha' AND a < 28)) OR a < 24) ORDER BY id
+SELECT id FROM t1 WHERE (a IN (-2, 7, 2) AND ((b = -2.25 OR a = 23) OR (a <= 21 AND a = -4))) ORDER BY id
+SELECT id, a FROM t1 WHERE (b >= -2.25 AND (NOT (c > 'Alpha' OR c > 'epsilon') OR NOT (id < 37 AND a < 28))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE id > 26 ORDER BY id LIMIT 9 OFFSET 15
+SELECT * FROM t1 WHERE (id IS NOT NULL AND (a <= 21 AND (c IS NOT NULL AND b >= -2.25))) ORDER BY id LIMIT 22
+SELECT * FROM t1 WHERE (NOT ((b >= 0 AND b <> 1.5) OR (a < 14 OR c <> 'zeta')) AND ((a < -6 OR a = -4) AND c <> 'lambda')) ORDER BY id
+SELECT id, a FROM t1 WHERE (b >= -2.25 AND ((a <> 16 AND b < 1.5) OR b = -2.25)) ORDER BY id
+SELECT id, a FROM t1 WHERE a NOT IN (9) ORDER BY id
+SELECT id FROM t1 WHERE a >= 3 ORDER BY id
+SELECT id, a FROM t1 WHERE b <= 10 ORDER BY id
+SELECT id, a FROM t1 WHERE a < -4 ORDER BY id
+SELECT id FROM t1 WHERE ((NOT (d IS NULL OR c < 'zeta') OR a >= 15) AND a >= -3) ORDER BY id LIMIT 25
+SELECT id, a FROM t1 WHERE NOT (((a > 1 AND b = 0) AND b <= 10) AND a <> 4) ORDER BY id LIMIT 16
+SELECT id, a FROM t1 WHERE a > 27 ORDER BY id
+SELECT id, a FROM t1 WHERE b = 0 ORDER BY id
+SELECT id, a FROM t1 WHERE (((a <= 3 AND b > 1.5) AND (d = 1 OR a > 8)) OR ((c > 'lambda' OR a NOT IN (10, 8)) OR (a > 10 AND b > -2.25))) ORDER BY id
+SELECT id, a FROM t1 WHERE (((a < -6 OR a <> 13) AND (a NOT IN (-3, -3, 11, 14) OR c < 'alpha')) AND (a <= 0 AND c > 'alpha')) ORDER BY id
+SELECT * FROM t1 WHERE (NOT (a < -1 OR NOT (a = 29 AND a IN (14, 9, 11, 14))) AND b <= 0) ORDER BY id
+SELECT id FROM t1 WHERE ((a = 27 OR (b = -2.25 OR d = 0)) OR ((c IS NULL OR id <= 297) AND c <> 'kappa')) ORDER BY id
+SELECT id FROM t1 WHERE ((a = 24 AND (id >= 117 OR d IS NULL)) AND ((b < -2.25 AND b > 1.5) AND id >= 230)) ORDER BY id
+SELECT id, a FROM t1 WHERE a <= 26 ORDER BY id
+SELECT * FROM t1 WHERE (((id > 47 OR c < 'Alpha') AND (b <= 0 AND a <> -7)) OR a > 9) ORDER BY id
+SELECT * FROM t1 WHERE ((a < 8 AND a IN (12, 3, 14)) AND (d = 0 OR (a < 9 OR c IS NULL))) ORDER BY id LIMIT 30 OFFSET 0
+SELECT id, a FROM t1 WHERE (id < 130 OR (b >= 10 OR a IS NULL)) ORDER BY id LIMIT 2 OFFSET 6
+SELECT id, c, b FROM t1 WHERE NOT (((id <= 194 AND c < 'eta') OR (a > 10 OR id <> 54)) OR NOT ((c IS NULL OR a > -9) OR a <> 4)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE a <= 22 ORDER BY id LIMIT 9 OFFSET 13
+SELECT id FROM t1 WHERE (id < 75 OR a < -8) ORDER BY id LIMIT 29
+SELECT id, a + 1, b * 2 FROM t1 WHERE a <= 6 ORDER BY id
+SELECT * FROM t1 WHERE id = 287 ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE NOT (b <= -2.25 OR ((c <> 'BETA' OR a > 20) OR (a IS NOT NULL OR a IN (-3, 2, 13)))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (((d = 0 AND d IS NULL) OR (b IS NOT NULL AND d = 1)) OR NOT (c > 'beta' OR (a >= -8 OR c <> 'Alpha'))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE d = 0 ORDER BY id
+SELECT id, c, b FROM t1 WHERE b = 1.5 ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (a <= 3 AND (b >= 10 OR (c < 'Alpha' AND b IS NOT NULL))) ORDER BY id
+SELECT id FROM t1 WHERE a = 17 ORDER BY id LIMIT 27 OFFSET 7
+SELECT id, c, b FROM t1 WHERE (((a <> -5 OR b <> 1.5) OR (b <= 10 OR a > 7)) OR id <= 119) ORDER BY id
+SELECT * FROM t1 WHERE (((a = 17 OR d = 0) OR (c > 'mu' OR id <> 182)) OR ((a < 3 OR c < 'gamma') AND c <> 'epsilon')) ORDER BY id
+SELECT id, c, b FROM t1 WHERE c < 'eta' ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((c < 'delta' OR (a > 26 AND id IS NOT NULL)) OR ((id IS NULL OR a <= 24) AND c <> 'BETA')) ORDER BY id
+SELECT id FROM t1 WHERE NOT ((c = 'epsilon' AND (a IN (6) AND id IS NOT NULL)) AND (a <= 5 AND (a <> -3 AND b IS NOT NULL))) ORDER BY id LIMIT 19
+SELECT id, a + 1, b * 2 FROM t1 WHERE c > '' ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (id > 15 AND ((c > 'beta' AND c > 'gamma') AND (a > -8 OR a <> 28))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE ((id IS NOT NULL AND c > 'iota') OR b <= -2.25) ORDER BY id
+SELECT id, a FROM t1 WHERE b >= -2.25 ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((NOT (c = 'x y' OR c <> 'delta') OR c <> 'o''neil') AND (a = 20 AND NOT (a > 22 OR b > 10))) ORDER BY id LIMIT 28
+SELECT id, a FROM t1 WHERE (c < 'BETA' OR (NOT (a <= -9 AND a <> 25) OR (c = 'gamma' AND a < 7))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (b <> 0 OR ((c <> 'alpha' OR b < 1.5) AND (c > 'lambda' OR a IS NULL))) ORDER BY id
+SELECT id FROM t1 WHERE NOT (a IN (12, 9, 15) AND id = 234) ORDER BY id LIMIT 21 OFFSET 8
+SELECT id, a FROM t1 WHERE NOT (id >= 1 OR b <> -2.25) ORDER BY id
+SELECT * FROM t1 WHERE (((c <> 'BETA' AND c > 'alpha') AND c > 'alpha') OR NOT (id <> 298 AND (d = 1 OR a IN (5, 7)))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE (NOT (NOT (b <= 10 AND b <> 0) AND a = 8) OR (id <= 29 OR (d = 1 OR b <= -2.25))) ORDER BY id
+SELECT id FROM t1 WHERE a IN (-4, 6, -5, 15) ORDER BY id LIMIT 6
+SELECT * FROM t1 WHERE b < 0 ORDER BY id
+SELECT id FROM t1 WHERE ((a > 17 AND b <> -2.25) OR b = 1.5) ORDER BY id LIMIT 2
+SELECT id, c, b FROM t1 WHERE (id < 160 OR NOT ((c < 'iota' AND a <> -2) OR (a > 24 OR b > 1.5))) ORDER BY id
+SELECT id FROM t1 WHERE id IS NOT NULL ORDER BY id
+SELECT * FROM t1 WHERE NOT (d = 0 AND ((a = 24 AND b > 10) OR b < 1.5)) ORDER BY id LIMIT 9
+SELECT id, c, b FROM t1 WHERE (((c > '' AND id <= 177) AND (a > 8 OR a > 25)) AND b > -2.25) ORDER BY id LIMIT 21 OFFSET 7
+SELECT id, c, b FROM t1 WHERE ((NOT (a < 20 AND a <= 20) AND b IS NULL) AND b <= 10) ORDER BY id LIMIT 25 OFFSET 13
+SELECT id FROM t1 WHERE (a NOT IN (2) OR ((a <= -6 OR d = 0) AND (a <> -8 OR a IS NULL))) ORDER BY id
+SELECT * FROM t1 WHERE (b > 0 AND (a <> 0 OR (c = 'delta' OR a IS NOT NULL))) ORDER BY id
+SELECT id FROM t1 WHERE (id IS NOT NULL AND ((b = -2.25 OR b <> 10) OR b <> -2.25)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE a = 22 ORDER BY id
+SELECT id, c, b FROM t1 WHERE a <> 24 ORDER BY id
+SELECT * FROM t1 WHERE b IS NULL ORDER BY id LIMIT 16
+SELECT * FROM t1 WHERE (((a = 18 AND a <> 3) AND (a <> 13 OR b >= 10)) AND ((c <> 'theta' AND c = 'iota') OR (a NOT IN (9, 13) OR a >= 28))) ORDER BY id LIMIT 13
+SELECT id, a FROM t1 WHERE a <= 13 ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE NOT (((id IS NOT NULL AND id = 162) AND id = 262) OR ((b > -2.25 AND a = -8) OR id = 149)) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE b < 1.5 ORDER BY id LIMIT 5 OFFSET 6
+SELECT id FROM t1 WHERE a < -8 ORDER BY id
+SELECT id FROM t1 WHERE ((d = 0 AND (a IN (10) OR c <> 'epsilon')) AND ((b = 1.5 OR d = 1) AND (c > 'mu' OR c > ''))) ORDER BY id LIMIT 27
+SELECT id FROM t1 WHERE ((a < 21 OR d IS NULL) OR (a <= 25 AND a > 22)) ORDER BY id
+SELECT id, a FROM t1 WHERE (((a > 21 OR a NOT IN (3, 4, 4)) AND b >= -2.25) AND c = 'beta') ORDER BY id
+SELECT * FROM t1 WHERE a <> 21 ORDER BY id LIMIT 17
+SELECT id, c, b FROM t1 WHERE (((a = 12 AND a > -3) OR (d = 1 OR c < 'delta')) AND c < 'beta') ORDER BY id LIMIT 19
+SELECT * FROM t1 WHERE ((b < 1.5 OR (id <> 52 AND b IS NOT NULL)) OR NOT (a < 4 OR (id IS NOT NULL OR a <> 6))) ORDER BY id LIMIT 20
+SELECT id, c, b FROM t1 WHERE (NOT ((b IS NULL OR a < -5) AND (a <= 1 AND b = 1.5)) OR NOT (a <= -8 AND c = 'delta')) ORDER BY id LIMIT 5
+SELECT id, c, b FROM t1 WHERE NOT (a = -7 AND (NOT (b IS NOT NULL AND d = 0) OR NOT (b = -2.25 OR b > -2.25))) ORDER BY id
+SELECT id, a FROM t1 WHERE id < 233 ORDER BY id LIMIT 7
+SELECT id, c, b FROM t1 WHERE NOT (c = 'beta' OR ((a >= 27 AND a >= 8) OR NOT (d IS NOT NULL AND a = 16))) ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((id < 224 AND id <> 39) OR (a >= 22 OR a <> -1)) ORDER BY id
+SELECT id, c, b FROM t1 WHERE c <> '' ORDER BY id LIMIT 12 OFFSET 14
+SELECT * FROM t1 WHERE (c = '' AND ((a <= 28 AND id = 255) AND (id >= 190 AND id >= 109))) ORDER BY id
+SELECT id, a FROM t1 WHERE NOT ((a <> 11 OR id >= 277) AND b >= 10) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE a > -4 ORDER BY id LIMIT 20
+SELECT id, a + 1, b * 2 FROM t1 WHERE id >= 112 ORDER BY id LIMIT 20 OFFSET 13
+SELECT id, c, b FROM t1 WHERE c < 'x y' ORDER BY id
+SELECT * FROM t1 WHERE (((a = -3 AND id <> 211) AND (a <= 17 AND a <= 8)) AND ((a >= 14 AND id IS NULL) AND (b = 10 AND id >= 30))) ORDER BY id
+SELECT id, a + 1, b * 2 FROM t1 WHERE id >= 68 ORDER BY id
+SELECT id FROM t1 WHERE a < 10 ORDER BY id
+SELECT id, c, b FROM t1 WHERE a >= 23 ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((a = 19 AND (d = 1 AND c > 'beta')) AND (b IS NULL AND (c <> 'epsilon' AND id >= 234))) ORDER BY id
+SELECT id FROM t1 WHERE c < 'o''neil' ORDER BY id
+SELECT id, c, b FROM t1 WHERE ((a <= 2 OR (c = 'eta' OR a <> 17)) OR (d = 1 AND id <> 201)) ORDER BY id LIMIT 4 OFFSET 20
+SELECT id FROM t1 WHERE ((NOT (c IS NOT NULL OR a >= -4) OR NOT (c <> 'Alpha' OR a >= -1)) AND c > 'iota') ORDER BY id LIMIT 25
+SELECT id, a + 1, b * 2 FROM t1 WHERE (a NOT IN (8, 11, -1, 13) AND NOT ((a < -6 OR b IS NOT NULL) AND b <> 10)) ORDER BY id LIMIT 8
+SELECT id, a + 1, b * 2 FROM t1 WHERE NOT ((d = 1 AND NOT (a NOT IN (6, 8, 3, -1) OR a <= 5)) OR (d = 1 AND NOT (b <> -2.25 AND b = 0))) ORDER BY id
+SELECT id, a FROM t1 WHERE (b > -2.25 OR ((a IS NULL OR b <> 0) AND a < 16)) ORDER BY id
+SELECT id FROM t1 WHERE c <> 'epsilon' ORDER BY id LIMIT 28 OFFSET 6
+UPDATE t1 SET a = a + 100 WHERE id <= 10
+SELECT id, a FROM t1 WHERE id <= 12 ORDER BY id
+UPDATE t1 SET c = c || '_x' WHERE a > 100
+SELECT id, c FROM t1 WHERE c LIKE '%_x' ORDER BY id
+UPDATE t1 SET a = NULL, d = 1 WHERE id BETWEEN 20 AND 25
+SELECT id, a, d FROM t1 WHERE id BETWEEN 18 AND 27 ORDER BY id
+UPDATE t1 SET id = id + 1000 WHERE id > 295
+SELECT id FROM t1 WHERE id > 290 ORDER BY id
+UPDATE t2 SET w = 'wx' WHERE k = 'key01'
+UPDATE t2 SET v = v * 2
+SELECT k, v FROM t2 ORDER BY k LIMIT 5
+DELETE FROM t1 WHERE a IS NULL
+SELECT id FROM t1 ORDER BY id LIMIT 15
+DELETE FROM t1 WHERE id % 2 = 0
+SELECT id FROM t1 ORDER BY id LIMIT 15
+DELETE FROM t3 WHERE x IS NULL
+SELECT rowid, x, y, z FROM t3 ORDER BY rowid
+INSERT INTO t3 VALUES (100, 100, 'after')
+SELECT rowid, x FROM t3 WHERE x = 100
+DELETE FROM t1
+SELECT * FROM t1
+INSERT INTO t1 (a) VALUES (7)
+INSERT INTO t1 (a) VALUES (8)
+SELECT id, a FROM t1 ORDER BY id
