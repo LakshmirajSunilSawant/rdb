@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # unit tests, SQL tests, the SQLite differential corpus, snapshot-isolation tests,
+      # and the crash-recovery sweeps (simulated power loss at every I/O operation)
+      - name: cargo test
+        run: cargo test --release
+
+  differential-fuzz:
+    name: differential fuzz vs SQLite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench
+      - name: build harness (compiles SQLite from source)
+        working-directory: bench
+        run: cargo build --release --bin fuzz
+      - name: 100,000 random statements against SQLite
+        working-directory: bench
+        run: ./target/release/fuzz --queries 100000 --seed 7
+
+  crash-kill:
+    name: real process-kill test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 60 hard kills of a committing process
+        run: cargo run --release --bin crashkill -- 60

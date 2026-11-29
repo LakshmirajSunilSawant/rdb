@@ -1,8 +1,62 @@
 # rdb - a small relational database engine in Rust
 
+[![CI](https://github.com/LakshmirajSunilSawant/rdb/actions/workflows/ci.yml/badge.svg)](https://github.com/LakshmirajSunilSawant/rdb/actions/workflows/ci.yml)
+
 Single-node, one database per file. SQL subset, B+ tree storage on 8 KB pages, write-ahead log with
 crash recovery, snapshot isolation, cost-based planner, command-line shell.
 No third-party dependencies in the engine (SQLite appears only in the `bench/` harness, as the reference).
+
+## Demo
+
+`examples/demo.sql` run through the shell (`rdb demo.db < examples/demo.sql`); this is the program's real output:
+
+```
+(3 rows affected)
+(5 rows affected)
+name        | people | avg_salary
+------------+--------+-----------
+engineering | 2      | 107.5
+operations  | 2      | 79.0
+hr          | 1      | 60.0
+(3 rows)
+name
+----
+ann
+bob
+di
+(3 rows)
+(2 rows affected)
+inside_txn
+----------
+3
+(1 row)
+after_rollback
+--------------
+5
+(1 row)
+constraint failed: UNIQUE constraint failed: dept.name
+(2 rows affected)
+plan                                       
+-------------------------------------------
+PROJECT name
+  SCAN emp (~2 rows) [reads 2 of 4 columns]
+    filter: dept_id = 2
+(3 rows)
+plan                                                     
+---------------------------------------------------------
+PROJECT name
+  HASH INNER JOIN ON dept_id = id (build right) (~5 rows)
+    SCAN emp AS e (~5 rows) [reads 2 of 4 columns]
+    SCAN dept AS d (~1 rows)
+      filter: name = 'hr'
+(5 rows)
+integrity_check
+---------------
+ok
+(1 row)
+```
+
+How it works inside (a commit, a crash recovery, snapshot isolation, trade-offs, and a self-test): [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
 ```
 rdb mydb.db                    interactive shell      (.help lists the debug commands)
