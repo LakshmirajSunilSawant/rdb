@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::io::{Io, RealFile};
 use crate::page::{Page, PageId, PageType, HEADER_SIZE, PAGE_SIZE};
 use crate::wal::Wal;
-use std::collections::HashMap;
+use crate::sync::FxMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -187,7 +187,7 @@ pub struct PagerStats {
 pub struct Journal {
     txid: u64,
     start_count: u32,
-    before: HashMap<PageId, Option<Page>>,
+    before: FxMap<PageId, Option<Page>>,
     /// some change of this transaction was appended to the WAL (steal or commit)
     logged: bool,
 }
@@ -196,7 +196,7 @@ pub type FlushHook = Box<dyn FnMut(u64) -> Result<()> + Send>;
 
 pub struct Pager {
     io: Box<dyn Io>,
-    cache: HashMap<PageId, Frame>,
+    cache: FxMap<PageId, Frame>,
     lru: LruList,
     capacity: usize,
     pub stats: PagerStats,
@@ -216,7 +216,7 @@ impl Pager {
         let len = io.len()?;
         let mut pager = Pager {
             io,
-            cache: HashMap::new(),
+            cache: FxMap::default(),
             lru: LruList::new(),
             capacity: capacity.max(8),
             stats: PagerStats::default(),
@@ -415,6 +415,12 @@ impl Pager {
 
     /// Zero-copy read access.
     pub fn with_page<R>(&mut self, id: PageId, f: impl FnOnce(&Page) -> R) -> Result<R> {
+        // one lookup on a cache hit
+        if let Some(fr) = self.cache.get(&id) {
+            self.stats.hits += 1;
+            self.lru.touch(fr.node);
+            return Ok(f(&fr.page));
+        }
         self.ensure_cached(id)?;
         Ok(f(&self.cache[&id].page))
     }
@@ -484,13 +490,13 @@ impl Pager {
         if self.txn.is_some() {
             return Err(Error::Invalid("transaction already active".into()));
         }
-        self.txn = Some(Journal { txid, start_count: self.page_count_inner(), before: HashMap::new(), logged: false });
+        self.txn = Some(Journal { txid, start_count: self.page_count_inner(), before: FxMap::default(), logged: false });
         Ok(())
     }
 
     pub fn begin_stmt(&mut self) -> Result<()> {
         let txid = self.txn.as_ref().map(|j| j.txid).unwrap_or(0);
-        self.stmt = Some(Journal { txid, start_count: self.page_count_inner(), before: HashMap::new(), logged: false });
+        self.stmt = Some(Journal { txid, start_count: self.page_count_inner(), before: FxMap::default(), logged: false });
         Ok(())
     }
 

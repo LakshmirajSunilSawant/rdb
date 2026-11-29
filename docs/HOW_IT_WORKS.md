@@ -134,7 +134,7 @@ does the same with a real OS process killed mid-commit.
 9. SQLite treats `1` and `1.0` (and `0.0`, `-0.0`) as equal in these operations; byte-wise keys would keep them apart. Found by the differential fuzzer.
 10. Contended OS mutexes park the thread, costing far more than the ~1 us critical section. `sync.rs::Mu` spins first. With two readers, throughput went from 59k to 1.0M reads/s after also removing the 8 KB page copy and an allocating LRU.
 11. Tree structure (key order, separators, depth), every index entry having a matching live row (and vice versa), overflow chains, page ownership (no leaks or double ownership), and the free list.
-12. Point lookup and mixed OLTP: SQLite is unusually slow on this Windows machine (about 20 us per lookup; rollback-journal mode serialises threads), so those ratios flatter rdb. Scans and joins are about 1.3-1.8x slower than SQLite (they were 1.8-2.6x before the executor pass that stopped allocating a row per record).
+12. Point lookup and mixed OLTP: SQLite is unusually slow on this Windows machine (about 20 us per lookup; rollback-journal mode serialises threads), so those ratios flatter rdb. Scans and joins are about 1.3-1.7x slower than SQLite (they were 1.8-2.6x before the executor pass that stopped allocating a row per record).
 13. Write skew. Serializable snapshot isolation (tracking read-write dependencies between concurrent transactions) would prevent it, at the cost of tracking reads and some extra aborts.
 14. One leader fsyncs everything appended so far; each committer waits in `sync_to` until `durable_lsn >= its commit LSN`. Followers return only after a leader's fsync covered their records.
 

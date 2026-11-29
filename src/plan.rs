@@ -1104,7 +1104,8 @@ impl<'a> Planner<'a> {
                 join_cost = hash_cost;
                 let mut chosen = JoinStrategy::Hash { lkeys, rkeys, residual: join_and(residual.clone()), build_left: false };
                 if let Some((access, matches, _)) = join_access(self.cat, &tabs[i].table, &col_pairs, total_r) {
-                    let nl_cost = est_l * (6.0 + 4.0 * matches);
+                    // calibrated against a measured 100k x 1M join: probing the index cost about 4x the hash join
+                    let nl_cost = est_l * (12.0 + 8.0 * matches);
                     if nl_cost < hash_cost {
                         join_cost = nl_cost;
                         let right_filter = join_and(pushed[i].iter().map(|c| shift_slots(c, -(off as isize))).collect());
