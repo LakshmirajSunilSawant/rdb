@@ -382,11 +382,93 @@ def stage_p5():
     record("p5_subqueries_sets", s)
 
 
+def p6_base():
+    rnd = random.Random(66)
+    s = []
+    s.append("CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER, y TEXT)")
+    s.append("CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER, z REAL)")
+    s.append("CREATE TABLE c (k INTEGER, v INTEGER)")
+    s.append("CREATE INDEX a_x ON a (x)")
+    for i in range(1, 41):
+        s.append("INSERT INTO a VALUES (%d, %s, %s)" % (i, lit(rnd.choice([None] + list(range(0, 10)))), lit(rnd.choice([None] + WORDS))))
+    for i in range(1, 31):
+        s.append("INSERT INTO b VALUES (%d, %s, %s)" % (i, lit(rnd.choice([None] + list(range(3, 15)))), lit(rnd.choice([None, 0.5, 1.5, 2.0, -1.25]))))
+    for i in range(24):
+        s.append("INSERT INTO c VALUES (%s, %s)" % (lit(rnd.choice([None] + list(range(0, 8)))), rnd.randint(0, 5)))
+    return s
+
+
+def stage_p6():
+    s = p6_base()
+    q = [
+        # CTEs
+        "WITH t AS (SELECT x, COUNT(*) AS n FROM a GROUP BY x) SELECT x, n FROM t WHERE n > 2 ORDER BY x",
+        "WITH t AS (SELECT id, x FROM a WHERE x IS NOT NULL) SELECT COUNT(*) FROM t",
+        "WITH t(p, q) AS (SELECT id, x FROM a) SELECT p, q FROM t WHERE p < 6 ORDER BY p",
+        "WITH t AS (SELECT x FROM a), u AS (SELECT x FROM b) SELECT COUNT(*) FROM t JOIN u ON t.x = u.x",
+        "WITH t AS (SELECT x, id FROM a WHERE id < 20), u AS (SELECT x, COUNT(*) AS n FROM t GROUP BY x) SELECT x, n FROM u ORDER BY x",
+        "WITH t AS (SELECT id, x FROM a) SELECT t1.id, t2.id FROM t t1 JOIN t t2 ON t1.x = t2.x AND t1.id < t2.id WHERE t1.id < 8 ORDER BY t1.id, t2.id",
+        "WITH t AS (SELECT id FROM a) SELECT id FROM b WHERE id IN (SELECT id FROM t WHERE id > 25) ORDER BY id",
+        "WITH t AS (SELECT x FROM a WHERE x IS NOT NULL) SELECT x FROM t UNION SELECT x FROM b ORDER BY 1",
+        "WITH t AS (SELECT 1 AS one) SELECT one + 1 FROM t",
+        "WITH t AS (SELECT id, y FROM a) SELECT t.y, b.z FROM t JOIN b ON t.id = b.id WHERE b.z > 1 ORDER BY t.id",
+        "WITH t AS (SELECT x, SUM(v) AS sv FROM a JOIN c ON a.x = c.k GROUP BY x) SELECT x, sv FROM t ORDER BY sv DESC, x LIMIT 5",
+        "WITH t AS (SELECT * FROM a) SELECT COUNT(*), MAX(id) FROM t",
+        "WITH t AS (SELECT id FROM a WHERE id < 0) SELECT COUNT(*) FROM t",
+        "WITH a AS (SELECT 99 AS id) SELECT id FROM a",
+        "WITH t(p) AS (SELECT id, x FROM a) SELECT * FROM t",
+        # subqueries in FROM
+        "SELECT n FROM (SELECT COUNT(*) AS n FROM a) AS s",
+        "SELECT s.x, s.n FROM (SELECT x, COUNT(*) AS n FROM a GROUP BY x) s WHERE s.n > 2 ORDER BY s.x",
+        "SELECT id FROM (SELECT id, x FROM a WHERE x > 3) WHERE id < 15 ORDER BY id",
+        "SELECT a.id, s.m FROM a JOIN (SELECT x, MAX(id) AS m FROM b GROUP BY x) s ON a.x = s.x ORDER BY a.id, s.m",
+        "SELECT COUNT(*) FROM (SELECT x FROM a) p JOIN (SELECT x FROM b) q ON p.x = q.x",
+        "SELECT t.id FROM (SELECT id FROM a ORDER BY id DESC LIMIT 3) t ORDER BY t.id",
+        "SELECT * FROM (SELECT id, x FROM a WHERE id < 4) ORDER BY id",
+        "SELECT q.s FROM (SELECT SUM(x) AS s FROM (SELECT x FROM a WHERE x IS NOT NULL)) q",
+        "SELECT id FROM a WHERE id IN (SELECT id FROM (SELECT id FROM b WHERE id > 20)) ORDER BY id",
+        "SELECT COUNT(*) FROM (SELECT DISTINCT x FROM a)",
+        "SELECT x FROM (SELECT x FROM a UNION ALL SELECT x FROM b) WHERE x = 5",
+        "SELECT u.v FROM (SELECT k, SUM(v) AS v FROM c GROUP BY k) u WHERE u.k IS NOT NULL ORDER BY u.k",
+        # views
+        "CREATE VIEW v1 AS SELECT x, COUNT(*) AS n FROM a GROUP BY x",
+        "SELECT * FROM v1 WHERE n > 2 ORDER BY x",
+        "SELECT COUNT(*) FROM v1",
+        "CREATE VIEW v2 (p, q) AS SELECT id, x FROM a WHERE x IS NOT NULL",
+        "SELECT p, q FROM v2 WHERE p < 8 ORDER BY p",
+        "SELECT * FROM v2 WHERE p = 3",
+        "CREATE VIEW v3 AS SELECT v1.x AS x, v1.n AS n, b.z AS z FROM v1 JOIN b ON b.x = v1.x",
+        "SELECT COUNT(*), SUM(n) FROM v3",
+        "SELECT x, n FROM v3 WHERE z > 1 ORDER BY x, n LIMIT 6",
+        "CREATE VIEW v4 AS SELECT id FROM a WHERE id <= 5",
+        "SELECT t1.id, t2.id FROM v4 t1 JOIN v4 t2 ON t2.id = t1.id + 1 ORDER BY t1.id",
+        "SELECT id FROM b WHERE id IN (SELECT id FROM v4) ORDER BY id",
+        "SELECT a.id FROM a JOIN v4 ON a.id = v4.id ORDER BY a.id",
+        "WITH w AS (SELECT id FROM v4) SELECT COUNT(*) FROM w",
+        "CREATE VIEW v1 AS SELECT 1",
+        "CREATE VIEW IF NOT EXISTS v1 AS SELECT 1",
+        "CREATE VIEW a AS SELECT 1",
+        "CREATE TABLE v1 (k INTEGER)",
+        "INSERT INTO a SELECT * FROM v1",
+        "SELECT COUNT(*) FROM a",
+        "SELECT * FROM v1 WHERE n > 2 ORDER BY x",
+        "DROP VIEW v4",
+        "SELECT * FROM v4",
+        "DROP VIEW v4",
+        "DROP VIEW IF EXISTS v4",
+        "DROP VIEW IF EXISTS nothere",
+    ]
+    s += q
+    record("p6_advanced", s)
+
+
 if __name__ == "__main__":
-    stages = sys.argv[1:] or ["p3", "p4", "p5"]
+    stages = sys.argv[1:] or ["p3", "p4", "p5", "p6"]
     if "p3" in stages:
         stage_p3()
     if "p4" in stages:
         stage_p4()
     if "p5" in stages:
         stage_p5()
+    if "p6" in stages:
+        stage_p6()

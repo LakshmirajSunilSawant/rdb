@@ -916,6 +916,9 @@ impl Connection {
                     }
                     return Err(Error::Sql(format!("table {name} already exists")));
                 }
+                if cat.views.contains_key(&name.to_ascii_lowercase()) {
+                    return Err(Error::Sql(format!("there is already a view named {name}")));
+                }
                 if cat.indexes.contains_key(&name.to_ascii_lowercase()) {
                     return Err(Error::Sql(format!("there is already an index named {name}")));
                 }
@@ -1017,6 +1020,33 @@ impl Connection {
                 Catalog::remove(&mut p, b'T', &t.name)?;
                 Catalog::remove(&mut p, b'S', &t.name)?;
             }
+            Stmt::CreateView { name, if_not_exists, cols, sql, select } => {
+                let key = name.to_ascii_lowercase();
+                if cat.views.contains_key(&key) {
+                    if *if_not_exists {
+                        return Ok(());
+                    }
+                    return Err(Error::Sql(format!("view {name} already exists")));
+                }
+                if cat.tables.contains_key(&key) || cat.indexes.contains_key(&key) {
+                    return Err(Error::Sql(format!("there is already a table or index named {name}")));
+                }
+                // the SELECT must plan now (tables and columns exist, column list fits)
+                let planned = Planner::new(&cat).plan_select(select)?;
+                if !cols.is_empty() && cols.len() != planned.names.len() {
+                    return Err(Error::Sql(format!("view {name} has {} columns but {} column names were given", planned.names.len(), cols.len())));
+                }
+                Catalog::save_view(&mut p, &ViewDef { name: name.clone(), cols: cols.clone(), sql: sql.clone() })?;
+            }
+            Stmt::DropView { name, if_exists } => {
+                let Some(v) = cat.views.get(&name.to_ascii_lowercase()).cloned() else {
+                    if *if_exists {
+                        return Ok(());
+                    }
+                    return Err(Error::Sql(format!("no such view: {name}")));
+                };
+                Catalog::remove(&mut p, b'V', &v.name)?;
+            }
             Stmt::DropIndex { name, if_exists } => {
                 let Some(idx) = cat.indexes.get(&name.to_ascii_lowercase()).cloned() else {
                     if *if_exists {
@@ -1115,6 +1145,18 @@ enum SubVal {
     Scalar(Value),
     Exists(bool),
     List(Vec<Value>),
+    Table(Arc<Vec<Vec<Value>>>),
+}
+
+/// Results of CTE / FROM-subquery placeholders, by placeholder table name.
+fn table_rows(subs: &[SubPlan], vals: &[SubVal]) -> std::collections::HashMap<String, Arc<Vec<Vec<Value>>>> {
+    let mut m = std::collections::HashMap::new();
+    for (s, v) in subs.iter().zip(vals) {
+        if let SubVal::Table(rows) = v {
+            m.insert(s.table.clone(), rows.clone());
+        }
+    }
+    m
 }
 
 /// Run every subquery of a statement once (inner ones first) and keep the results.
@@ -1124,9 +1166,11 @@ fn resolve_subs(subs: &[SubPlan], cx: &Cx) -> Result<Vec<SubVal>> {
         let mut p = s.plan.clone();
         if !vals.is_empty() {
             map_plan_exprs(&mut p, &mut |e| subst(e, &vals));
+            inline_tables(&mut p, &table_rows(subs, &vals));
         }
         let rows = exec::run(&p, cx)?;
         vals.push(match s.kind {
+            SubKind::Table => SubVal::Table(Arc::new(rows)),
             SubKind::Scalar => SubVal::Scalar(rows.into_iter().next().map(|mut r| r.swap_remove(0)).unwrap_or(Value::Null)),
             SubKind::Exists => SubVal::Exists(!rows.is_empty()),
             SubKind::In => SubVal::List(rows.into_iter().map(|mut r| r.swap_remove(0)).collect()),
@@ -1160,6 +1204,7 @@ fn run_with_vals(plan: &Plan, subs: &[SubPlan], vals: &[SubVal], cx: &Cx) -> Res
     }
     let mut p = plan.clone();
     map_plan_exprs(&mut p, &mut |e| subst(e, vals));
+    inline_tables(&mut p, &table_rows(subs, vals));
     exec::run(&p, cx)
 }
 

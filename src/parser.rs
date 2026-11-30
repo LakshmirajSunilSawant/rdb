@@ -214,13 +214,14 @@ const RESERVED: &[&str] = &[
 ];
 
 struct Parser {
+    src: String,
     toks: Vec<Token>,
     i: usize,
     nparams: usize,
 }
 
 pub fn parse(sql: &str) -> Result<Vec<Stmt>> {
-    let mut p = Parser { toks: lex(sql)?, i: 0, nparams: 0 };
+    let mut p = Parser { src: sql.to_string(), toks: lex(sql)?, i: 0, nparams: 0 };
     let mut out = Vec::new();
     loop {
         while p.eat_sym(";") {}
@@ -348,7 +349,7 @@ impl Parser {
             "create" => self.create(),
             "drop" => self.drop_stmt(),
             "insert" => self.insert(),
-            "select" => Ok(Stmt::Select(Box::new(self.select()?))),
+            "select" | "with" => Ok(Stmt::Select(Box::new(self.select()?))),
             "update" => self.update(),
             "delete" => self.delete(),
             "begin" => {
@@ -414,6 +415,18 @@ impl Parser {
     fn create(&mut self) -> Result<Stmt> {
         self.bump(); // CREATE
         let unique = self.eat_kw("unique");
+        if self.is_kw("view") && !unique {
+            self.bump();
+            let if_not_exists = self.if_not_exists()?;
+            let name = self.ident()?;
+            let cols = if matches!(self.peek(), Tok::Sym("(")) { self.ident_list()? } else { Vec::new() };
+            self.expect_kw("as")?;
+            let start = self.pos();
+            let select = self.select()?;
+            let end = self.pos();
+            let sql = self.src[start..end].trim().to_string();
+            return Ok(Stmt::CreateView { name, if_not_exists, cols, sql, select: Box::new(select) });
+        }
         if self.is_kw("table") && !unique {
             self.bump();
             let if_not_exists = self.if_not_exists()?;
@@ -552,6 +565,17 @@ impl Parser {
 
     fn drop_stmt(&mut self) -> Result<Stmt> {
         self.bump();
+        if self.eat_kw("view") {
+            let if_exists = if self.is_kw("if") {
+                self.bump();
+                self.expect_kw("exists")?;
+                true
+            } else {
+                false
+            };
+            let name = self.ident()?;
+            return Ok(Stmt::DropView { name, if_exists });
+        }
         let is_table = if self.eat_kw("table") {
             true
         } else if self.eat_kw("index") {
@@ -575,7 +599,7 @@ impl Parser {
         self.expect_kw("into")?;
         let table = self.ident()?;
         let columns = if matches!(self.peek(), Tok::Sym("(")) { Some(self.ident_list()?) } else { None };
-        if self.is_kw("select") {
+        if self.is_kw("select") || self.is_kw("with") {
             let sel = self.select()?;
             return Ok(Stmt::Insert { table, columns, rows: Vec::new(), select: Some(Box::new(sel)) });
         }
@@ -622,10 +646,18 @@ impl Parser {
     }
 
     fn table_ref(&mut self) -> Result<TableRef> {
-        if matches!(self.peek(), Tok::Sym("(")) {
-            return perr(self.pos(), "unsupported: subquery in FROM");
-        }
-        let name = self.ident()?;
+        let mut subquery = None;
+        let name = if matches!(self.peek(), Tok::Sym("(")) {
+            self.bump();
+            if !(self.is_kw("select") || self.is_kw("with")) {
+                return self.err_here("expected SELECT in parenthesized FROM item");
+            }
+            subquery = Some(Box::new(self.select()?));
+            self.expect_sym(")")?;
+            String::new()
+        } else {
+            self.ident()?
+        };
         let alias = if self.eat_kw("as") {
             Some(self.ident()?)
         } else if matches!(self.peek(), Tok::Quoted(_)) || matches!(self.peek(), Tok::Ident(s) if !RESERVED.contains(&s.to_ascii_lowercase().as_str())) {
@@ -633,13 +665,36 @@ impl Parser {
         } else {
             None
         };
-        Ok(TableRef { name, alias })
+        Ok(TableRef { name, alias, subquery })
     }
 
     /// A full SELECT: one core, any number of UNION / INTERSECT / EXCEPT cores, then the
     /// ORDER BY / LIMIT that apply to the combined result.
+    /// `WITH name [(col, ...)] AS (select) [, ...]` (the keyword is already consumed)
+    fn cte_list(&mut self) -> Result<Vec<Cte>> {
+        if self.is_kw("recursive") {
+            return self.err_here("unsupported: recursive CTEs");
+        }
+        let mut out = Vec::new();
+        loop {
+            let name = self.ident()?;
+            let cols = if matches!(self.peek(), Tok::Sym("(")) { self.ident_list()? } else { Vec::new() };
+            self.expect_kw("as")?;
+            self.expect_sym("(")?;
+            let select = self.select()?;
+            self.expect_sym(")")?;
+            out.push(Cte { name, cols, select });
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     fn select(&mut self) -> Result<Select> {
+        let ctes = if self.eat_kw("with") { self.cte_list()? } else { Vec::new() };
         let mut sel = self.select_core()?;
+        sel.ctes = ctes;
         loop {
             let op = if self.is_kw("union") {
                 self.bump();
@@ -865,7 +920,7 @@ impl Parser {
             if self.is_kw("in") {
                 self.bump();
                 self.expect_sym("(")?;
-                if self.is_kw("select") {
+                if self.is_kw("select") || self.is_kw("with") {
                     let sub = self.select()?;
                     self.expect_sym(")")?;
                     l = Expr::InSelect { expr: Box::new(l), select: Box::new(sub), negated: neg_pos };
@@ -998,7 +1053,7 @@ impl Parser {
             }
             Tok::Sym("(") => {
                 self.bump();
-                if self.is_kw("select") {
+                if self.is_kw("select") || self.is_kw("with") {
                     let sub = self.select()?;
                     self.expect_sym(")")?;
                     return Ok(Expr::Subquery(Box::new(sub)));
@@ -1230,10 +1285,12 @@ mod tests {
         assert_eq!(err_pos("SELECT 1 +"), 10);
         assert_eq!(err_pos("SELECT 'abc"), 7);
         assert_eq!(err_pos("SELECT 1 # 2"), 9);
-        assert_eq!(err_pos("CREATE VIEW v AS SELECT 1"), 7);
+        ok("CREATE VIEW v AS SELECT 1");
+        ok("WITH t AS (SELECT 1) SELECT * FROM t");
         assert_eq!(err_pos("SELECT * FROM t UNION"), 21);
         assert_eq!(err_pos("SELECT CAST(1 AS FANCY)"), 17);
-        assert_eq!(err_pos("SELECT * FROM (SELECT 1)"), 14);
+        ok("SELECT * FROM (SELECT 1) AS s");
+        assert_eq!(err_pos("SELECT * FROM (1)"), 15);
         assert_eq!(err_pos("SELECT * FROM t RIGHT JOIN u ON 1"), 16);
         assert_eq!(err_pos("SELECT row_number() OVER (ORDER BY a) FROM t"), 20);
         assert_eq!(err_pos("CREATE TABLE t (a FANCYTYPE)"), 18);

@@ -19,6 +19,8 @@ pub enum Stmt {
     CreateIndex { name: String, table: String, columns: Vec<String>, unique: bool, if_not_exists: bool },
     DropTable { name: String, if_exists: bool },
     DropIndex { name: String, if_exists: bool },
+    CreateView { name: String, if_not_exists: bool, cols: Vec<String>, sql: String, select: Box<Select> },
+    DropView { name: String, if_exists: bool },
     Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>>, select: Option<Box<Select>> },
     Select(Box<Select>),
     Update { table: String, sets: Vec<(String, Expr)>, filter: Option<Expr> },
@@ -54,6 +56,15 @@ pub struct Select {
     pub offset: Option<Expr>,
     /// `UNION` / `INTERSECT` / `EXCEPT` operands; ORDER BY / LIMIT above apply to the whole result
     pub compound: Vec<(SetOp, Select)>,
+    /// `WITH name [(cols)] AS (select), ...` in front of this SELECT
+    pub ctes: Vec<Cte>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cte {
+    pub name: String,
+    pub cols: Vec<String>,
+    pub select: Select,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +78,8 @@ pub enum SelectItem {
 pub struct TableRef {
     pub name: String,
     pub alias: Option<String>,
+    /// `(SELECT ...) AS alias` in FROM; the planner replaces it by a synthetic table name
+    pub subquery: Option<Box<Select>>,
 }
 
 impl TableRef {
@@ -337,6 +350,14 @@ pub fn select_param_count(sel: &Select) -> usize {
     let mut m = n;
     for (_, c) in &sel.compound {
         m = m.max(select_param_count(c));
+    }
+    for c in &sel.ctes {
+        m = m.max(select_param_count(&c.select));
+    }
+    for t in sel.from.iter().chain(sel.joins.iter().map(|j| &j.table)) {
+        if let Some(s) = &t.subquery {
+            m = m.max(select_param_count(s));
+        }
     }
     m
 }

@@ -230,7 +230,7 @@ fn parse_and_semantic_errors_surface() {
     let (_db, mut c, path) = open("errors");
     assert!(err(&mut c, "SELEC 1").contains("position 0"));
     assert!(err(&mut c, "SELECT 1 +").contains("position 10"));
-    assert!(err(&mut c, "CREATE VIEW v AS SELECT 1").contains("unsupported"));
+    assert!(err(&mut c, "GRANT ALL ON t TO u").contains("unsupported"));
     exec(&mut c, "CREATE TABLE t (id INTEGER PRIMARY KEY)");
     assert!(err(&mut c, "SELECT id FROM t WHERE").contains("syntax"));
     assert!(err(&mut c, "SELECT nofunc(1)").contains("no such function"));

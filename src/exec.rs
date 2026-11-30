@@ -236,6 +236,30 @@ impl Op for ScanOp {
     }
 }
 
+struct ValuesOp {
+    rows: Arc<Vec<Row>>,
+    pos: usize,
+}
+impl Op for ValuesOp {
+    fn next(&mut self, _: &Cx) -> Result<Option<Row>> {
+        let r = self.rows.get(self.pos).cloned();
+        self.pos += 1;
+        Ok(r)
+    }
+
+    fn next_into(&mut self, _: &Cx, out: &mut Row) -> Result<bool> {
+        match self.rows.get(self.pos) {
+            Some(r) => {
+                out.clear();
+                out.extend_from_slice(r);
+                self.pos += 1;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+}
+
 struct OneRowOp(bool);
 impl Op for OneRowOp {
     fn next(&mut self, _: &Cx) -> Result<Option<Row>> {
@@ -943,6 +967,7 @@ impl Op for SetOpOp {
 pub fn build(plan: &Plan) -> Box<dyn Op> {
     match &plan.node {
         Node::OneRow => Box::new(OneRowOp(false)),
+        Node::Values { rows } => Box::new(ValuesOp { rows: rows.clone(), pos: 0 }),
         Node::Scan { table, access, filter, recheck, needed, .. } => Box::new(ScanOp { table: table.clone(), access: access.clone(), filter: filter.clone(), recheck: recheck.clone(), exact: std::cell::Cell::new(true), needed: needed.clone(), cursor: None }),
         Node::Filter { input, pred } => Box::new(FilterOp { input: build(input), pred: pred.clone() }),
         Node::Project { input, exprs } => Box::new(ProjectOp::new(build(input), exprs.clone())),

@@ -106,3 +106,8 @@ fn corpus_p4_joins_aggs_indexes() {
 fn corpus_p5_subqueries_sets() {
     run_file("p5_subqueries_sets", None);
 }
+
+#[test]
+fn corpus_p6_advanced() {
+    run_file("p6_advanced", None);
+}

@@ -5,7 +5,7 @@
 //! secondary-index range) by cost, and layers filter / project / sort / limit on top.
 
 use crate::ast::*;
-use crate::catalog::{Catalog, ColStats, IndexDef, TableDef, TableStats};
+use crate::catalog::{Catalog, ColStats, Column, IndexDef, TableDef, TableStats};
 use crate::error::{Error, Result};
 use crate::expr::*;
 use crate::value::*;
@@ -38,6 +38,8 @@ pub struct Plan {
 #[derive(Clone, Debug)]
 pub enum Node {
     OneRow,
+    /// rows computed at run time (a CTE or FROM-subquery, substituted for its placeholder scan)
+    Values { rows: Arc<Vec<Vec<Value>>> },
     Scan { table: Arc<TableDef>, alias: String, access: Access, filter: Option<Expr>, recheck: Option<Expr>, needed: Option<Arc<Vec<bool>>> },
     Filter { input: Box<Plan>, pred: Expr },
     Project { input: Box<Plan>, exprs: Vec<Expr> },
@@ -55,6 +57,8 @@ pub enum Node {
 pub struct SubPlan {
     pub plan: Plan,
     pub kind: SubKind,
+    /// for `SubKind::Table`: name of the placeholder table whose scans this result replaces
+    pub table: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +66,8 @@ pub enum SubKind {
     Scalar,
     Exists,
     In,
+    /// a CTE or FROM-subquery: all rows, substituted for scans of its placeholder table
+    Table,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -514,7 +520,7 @@ fn mark_combined(e: &Expr, lw: usize, need_l: &mut [bool], need_r: &mut [bool]) 
 /// `need[i]` says whether output column `i` of `plan` is used by the parent.
 pub fn prune_columns(plan: &mut Plan, need: &[bool]) {
     match &mut plan.node {
-        Node::OneRow => {}
+        Node::OneRow | Node::Values { .. } => {}
         Node::Scan { filter, recheck, needed, .. } => {
             let mut n = need.to_vec();
             if let Some(f) = filter {
@@ -625,6 +631,13 @@ pub struct Planner<'a> {
     pub subs: std::cell::RefCell<Vec<SubPlan>>,
     /// cheap row-count estimates for tables without ANALYZE statistics
     pub hints: std::collections::HashMap<String, f64>,
+    /// CTEs in scope, innermost last: (name, placeholder table)
+    ctes: std::cell::RefCell<Vec<(String, Arc<TableDef>)>>,
+    /// placeholder tables of CTEs and FROM-subqueries by their synthetic name
+    virt: std::cell::RefCell<std::collections::HashMap<String, Arc<TableDef>>>,
+    /// views already expanded in this statement (a view named twice is computed once)
+    views: std::cell::RefCell<std::collections::HashMap<String, Arc<TableDef>>>,
+    view_depth: std::cell::Cell<usize>,
 }
 
 struct Resolved {
@@ -636,7 +649,7 @@ struct Resolved {
 
 impl<'a> Planner<'a> {
     pub fn new(cat: &'a Catalog) -> Self {
-        Planner { cat, subs: std::cell::RefCell::new(Vec::new()), hints: std::collections::HashMap::new() }
+        Planner { cat, subs: std::cell::RefCell::new(Vec::new()), hints: std::collections::HashMap::new(), ctes: Default::default(), virt: Default::default(), views: Default::default(), view_depth: Default::default() }
     }
 
     pub fn with_hints(mut self, hints: &std::collections::HashMap<String, f64>) -> Self {
@@ -699,11 +712,81 @@ impl<'a> Planner<'a> {
     }
 
     fn plan_select_inner(&self, sel: &Select) -> Result<Planned> {
+        let mark = self.ctes.borrow().len();
+        let r = self.plan_select_scoped(sel);
+        self.ctes.borrow_mut().truncate(mark);
+        r
+    }
+
+    fn plan_select_scoped(&self, sel: &Select) -> Result<Planned> {
+        for c in &sel.ctes {
+            let p = self.plan_select_inner(&c.select)?;
+            let def = self.make_virtual(p, &c.cols)?;
+            self.ctes.borrow_mut().push((c.name.clone(), def));
+        }
         if sel.compound.is_empty() {
             self.plan_select_simple(sel)
         } else {
             self.plan_compound(sel)
         }
+    }
+
+    /// Register a planned SELECT as a table-like subquery: its rows are computed once per run and
+    /// replace the scans of the returned placeholder table (see `inline_tables`).
+    fn make_virtual(&self, p: Planned, col_names: &[String]) -> Result<Arc<TableDef>> {
+        if !col_names.is_empty() && col_names.len() != p.names.len() {
+            return Err(Error::Sql(format!("table has {} columns but {} column names were given", p.names.len(), col_names.len())));
+        }
+        let names: Vec<String> = if col_names.is_empty() { p.names.clone() } else { col_names.to_vec() };
+        let name = format!("$d{}", self.subs.borrow().len());
+        let columns = names.into_iter().map(|n| Column { name: n, ty: ColType::Integer, not_null: false, default: None, hidden: false }).collect();
+        let def = Arc::new(TableDef { name: name.clone(), columns, pk: Vec::new(), root: 0 });
+        self.subs.borrow_mut().push(SubPlan { plan: p.plan, kind: SubKind::Table, table: name.clone() });
+        self.virt.borrow_mut().insert(name, def.clone());
+        Ok(def)
+    }
+
+    /// A table named in FROM: a CTE in scope, a FROM-subquery placeholder, or a catalog table.
+    fn table_named(&self, name: &str) -> Result<Arc<TableDef>> {
+        if let Some((_, d)) = self.ctes.borrow().iter().rev().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return Ok(d.clone());
+        }
+        if let Some(d) = self.virt.borrow().get(name) {
+            return Ok(d.clone());
+        }
+        let key = name.to_ascii_lowercase();
+        if !self.cat.tables.contains_key(&key) {
+            if let Some(v) = self.cat.views.get(&key) {
+                if let Some(d) = self.views.borrow().get(&key) {
+                    return Ok(d.clone());
+                }
+                if self.view_depth.get() >= 16 {
+                    return Err(Error::Sql(format!("view {name} is nested too deeply (circular definition?)")));
+                }
+                let select = match crate::parser::parse_one(&v.sql)? {
+                    Stmt::Select(s) => s,
+                    _ => return Err(Error::Corruption(format!("view {name} does not hold a SELECT"))),
+                };
+                // the body is planned without the caller's CTEs in scope
+                let saved = self.ctes.replace(Vec::new());
+                self.view_depth.set(self.view_depth.get() + 1);
+                let planned = self.plan_select_inner(&select);
+                self.view_depth.set(self.view_depth.get() - 1);
+                *self.ctes.borrow_mut() = saved;
+                let def = self.make_virtual(planned?, &v.cols)?;
+                self.views.borrow_mut().insert(key, def.clone());
+                return Ok(def);
+            }
+        }
+        self.cat.table(name)
+    }
+
+    fn bind_derived(&self, t: &mut TableRef) -> Result<()> {
+        if let Some(sub) = t.subquery.take() {
+            let p = self.plan_select_inner(&sub)?;
+            t.name = self.make_virtual(p, &[])?.name.clone();
+        }
+        Ok(())
     }
 
     fn push_sub(&self, sel: &Select, kind: SubKind) -> Result<usize> {
@@ -712,7 +795,7 @@ impl<'a> Planner<'a> {
             return Err(Error::Sql("a subquery used as a value must return exactly one column".into()));
         }
         let mut v = self.subs.borrow_mut();
-        v.push(SubPlan { plan: p.plan, kind });
+        v.push(SubPlan { plan: p.plan, kind, table: String::new() });
         Ok(v.len() - 1)
     }
 
@@ -751,6 +834,12 @@ impl<'a> Planner<'a> {
 
     fn lower_select(&self, sel: &Select) -> Result<Select> {
         let mut s = sel.clone();
+        if let Some(t) = &mut s.from {
+            self.bind_derived(t)?;
+        }
+        for j in &mut s.joins {
+            self.bind_derived(&mut j.table)?;
+        }
         for it in &mut s.items {
             if let SelectItem::Expr(e, _) = it {
                 *e = self.lower_expr(e)?;
@@ -934,9 +1023,9 @@ impl<'a> Planner<'a> {
         let Some((perm, plan, _)) = best else { return Ok(base_plan) };
         // put the columns back in FROM-clause order so `SELECT *` and name resolution are unaffected
         let mut tables: Vec<(Arc<TableDef>, String)> = Vec::new();
-        tables.push((self.cat.table(&sel.from.as_ref().unwrap().name)?, sel.from.as_ref().unwrap().visible_name().to_string()));
+        tables.push((self.table_named(&sel.from.as_ref().unwrap().name)?, sel.from.as_ref().unwrap().visible_name().to_string()));
         for j in &sel.joins {
-            tables.push((self.cat.table(&j.table.name)?, j.table.visible_name().to_string()));
+            tables.push((self.table_named(&j.table.name)?, j.table.visible_name().to_string()));
         }
         let mut offset_in_perm = vec![0usize; n];
         let mut acc = 0;
@@ -961,7 +1050,7 @@ impl<'a> Planner<'a> {
         let mut tabs: Vec<Tab> = Vec::new();
         let mut schema: Vec<ColRef> = Vec::new();
         let add = |tr: &TableRef, kind: JoinKind, tabs: &mut Vec<Tab>, schema: &mut Vec<ColRef>| -> Result<()> {
-            let t = self.cat.table(&tr.name)?;
+            let t = self.table_named(&tr.name)?;
             let alias = tr.visible_name().to_string();
             if tabs.iter().any(|x| x.alias.eq_ignore_ascii_case(&alias)) {
                 return Err(Error::Sql(format!("ambiguous table name or alias: {alias}")));
@@ -1318,8 +1407,15 @@ pub fn explain(p: &Plan, depth: usize, out: &mut Vec<String>) {
     let est = format!(" (~{} rows)", p.est.round() as u64);
     match &p.node {
         Node::OneRow => out.push(format!("{pad}ONE ROW")),
+        Node::Values { rows } => out.push(format!("{pad}SUBQUERY RESULT ({} rows){est}", rows.len())),
         Node::Scan { table, alias, access, filter, needed, .. } => {
-            let name = if alias.eq_ignore_ascii_case(&table.name) { table.name.clone() } else { format!("{} AS {alias}", table.name) };
+            let name = if table.name.starts_with('$') {
+                format!("subquery result AS {alias}")
+            } else if alias.eq_ignore_ascii_case(&table.name) {
+                table.name.clone()
+            } else {
+                format!("{} AS {alias}", table.name)
+            };
             let line = match access {
                 Access::Seq => format!("SCAN {name}"),
                 Access::Pk(kp) => format!("SEARCH {name} USING PRIMARY KEY ({})", key_desc(&table.pk, table, kp, &[])),
@@ -1426,7 +1522,7 @@ pub fn map_plan_exprs(plan: &mut Plan, f: &mut dyn FnMut(&Expr) -> Expr) {
         }
     }
     match &mut plan.node {
-        Node::OneRow => {}
+        Node::OneRow | Node::Values { .. } => {}
         Node::Scan { access, filter, recheck, .. } => {
             match access {
                 Access::Pk(k) | Access::Index(_, k) => kp(k, f),
@@ -1484,6 +1580,29 @@ pub fn map_plan_exprs(plan: &mut Plan, f: &mut dyn FnMut(&Expr) -> Expr) {
             }
             map_plan_exprs(left, f);
             map_plan_exprs(right, f);
+        }
+    }
+}
+
+/// Replace scans of CTE / FROM-subquery placeholder tables by their computed rows.
+pub fn inline_tables(plan: &mut Plan, rows: &std::collections::HashMap<String, Arc<Vec<Vec<Value>>>>) {
+    if let Node::Scan { table, filter, recheck, .. } = &plan.node {
+        if let Some(r) = rows.get(&table.name) {
+            let values = Plan { node: Node::Values { rows: r.clone() }, schema: plan.schema.clone(), est: (r.len() as f64).max(1.0) };
+            let pred = join_and(filter.iter().chain(recheck.iter()).cloned().collect());
+            *plan = match pred {
+                Some(p) => Plan { est: plan.est, schema: plan.schema.clone(), node: Node::Filter { input: Box::new(values), pred: p } },
+                None => values,
+            };
+        }
+        return;
+    }
+    match &mut plan.node {
+        Node::OneRow | Node::Values { .. } | Node::Scan { .. } => {}
+        Node::Filter { input, .. } | Node::Project { input, .. } | Node::Sort { input, .. } | Node::Limit { input, .. } | Node::Distinct { input } | Node::Aggregate { input, .. } => inline_tables(input, rows),
+        Node::SetOp { left, right, .. } | Node::Join { left, right, .. } => {
+            inline_tables(left, rows);
+            inline_tables(right, rows);
         }
     }
 }

@@ -1,0 +1,78 @@
+//! CTEs, FROM-subqueries, views and the other later SQL features: behaviours beyond the SQLite corpus.
+mod common;
+use common::*;
+use rdb::db::{Database, Options};
+use std::time::Duration;
+
+fn setup(c: &mut rdb::db::Connection) {
+    exec(c, "CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER)");
+    exec(c, "INSERT INTO a VALUES (1, 10), (2, 20), (3, 20), (4, NULL)");
+}
+
+#[test]
+fn views_persist_and_follow_the_data() {
+    let (db, mut c, path) = open("p8_views");
+    setup(&mut c);
+    exec(&mut c, "CREATE VIEW big AS SELECT id FROM a WHERE x >= 20");
+    assert_eq!(q(&mut c, "SELECT id FROM big ORDER BY id"), vec!["2", "3"]);
+    exec(&mut c, "INSERT INTO a VALUES (5, 99)");
+    assert_eq!(q(&mut c, "SELECT COUNT(*) FROM big"), vec!["3"]);
+    drop(c);
+    db.checkpoint().unwrap();
+    drop(db);
+    // reopen: the view definition is stored in the catalog
+    let db = Database::open_with(&path, Options { busy_timeout: Duration::from_millis(0), ..Options::default() }).unwrap();
+    let mut c = db.connect();
+    assert_eq!(q(&mut c, "SELECT COUNT(*) FROM big"), vec!["3"]);
+    assert!(db.verify().unwrap().is_empty());
+    cleanup(&path);
+}
+
+#[test]
+fn view_ddl_is_transactional_and_strict() {
+    let (_db, mut c, path) = open("p8_view_ddl");
+    setup(&mut c);
+    exec(&mut c, "BEGIN");
+    exec(&mut c, "CREATE VIEW v AS SELECT id FROM a");
+    assert_eq!(q(&mut c, "SELECT COUNT(*) FROM v"), vec!["4"]);
+    exec(&mut c, "ROLLBACK");
+    assert!(err(&mut c, "SELECT * FROM v").contains("no such table"));
+    // unlike SQLite, a view over a missing table, or with a wrong column list, is rejected when created
+    assert!(err(&mut c, "CREATE VIEW bad AS SELECT * FROM missing_table").contains("no such table"));
+    assert!(err(&mut c, "CREATE VIEW bad (only_one) AS SELECT id, x FROM a").contains("column names"));
+    assert!(err(&mut c, "CREATE VIEW a AS SELECT 1").contains("already a table"));
+    exec(&mut c, "CREATE VIEW v AS SELECT id FROM a");
+    assert!(err(&mut c, "CREATE TABLE v (k INTEGER)").contains("already a view"));
+    assert!(err(&mut c, "INSERT INTO v VALUES (1)").contains("no such table"));
+    cleanup(&path);
+}
+
+#[test]
+fn ctes_and_derived_tables_with_parameters() {
+    let (_db, mut c, path) = open("p8_params");
+    setup(&mut c);
+    let p = c.prepare("WITH t AS (SELECT id, x FROM a WHERE id >= ?) SELECT COUNT(*) FROM t WHERE x > ?").unwrap();
+    assert_eq!(p.nparams, 2);
+    assert_eq!(c.run(&p, &[int(1), int(15)]).unwrap().render_rows(), vec!["2"]);
+    assert_eq!(c.run(&p, &[int(3), int(15)]).unwrap().render_rows(), vec!["1"]);
+    let p = c.prepare("SELECT n FROM (SELECT COUNT(*) AS n FROM a WHERE id > ?) s").unwrap();
+    assert_eq!(c.run(&p, &[int(2)]).unwrap().render_rows(), vec!["2"]);
+    // a CTE is computed once even when named twice, and it sees data changes between runs
+    let p = c.prepare("WITH t AS (SELECT id FROM a) SELECT COUNT(*) FROM t t1 JOIN t t2 ON t1.id = t2.id").unwrap();
+    assert_eq!(c.run(&p, &[]).unwrap().render_rows(), vec!["4"]);
+    exec(&mut c, "INSERT INTO a VALUES (9, 1)");
+    assert_eq!(c.run(&p, &[]).unwrap().render_rows(), vec!["5"]);
+    cleanup(&path);
+}
+
+#[test]
+fn cte_errors_and_explain() {
+    let (_db, mut c, path) = open("p8_errors");
+    setup(&mut c);
+    assert!(err(&mut c, "WITH RECURSIVE t AS (SELECT 1) SELECT * FROM t").contains("recursive"));
+    assert!(err(&mut c, "WITH t(p, q) AS (SELECT id FROM a) SELECT * FROM t").contains("column names"));
+    assert!(err(&mut c, "SELECT * FROM (SELECT 1 AS k) s WHERE nope = 1").contains("no such column"));
+    let p = q(&mut c, "EXPLAIN WITH t AS (SELECT id FROM a WHERE x > 5) SELECT id FROM t WHERE id > 1").join("\n");
+    assert!(p.contains("SUBQUERY #0") && p.contains("SCAN subquery result AS t"), "{p}");
+    cleanup(&path);
+}

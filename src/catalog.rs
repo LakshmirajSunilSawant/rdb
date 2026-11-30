@@ -276,8 +276,41 @@ impl TableStats {
 
 // ---------------------------------------------------------------- the catalog
 
+/// A stored SELECT, expanded where it is named in FROM.
+#[derive(Clone, Debug)]
+pub struct ViewDef {
+    pub name: String,
+    pub cols: Vec<String>,
+    pub sql: String,
+}
+
+impl ViewDef {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = W(Vec::new());
+        w.str(&self.name);
+        w.u32(self.cols.len() as u32);
+        for c in &self.cols {
+            w.str(c);
+        }
+        w.str(&self.sql);
+        w.0
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<ViewDef> {
+        let mut r = R(buf, 0);
+        let name = r.str()?;
+        let n = r.u32()? as usize;
+        let mut cols = Vec::with_capacity(n);
+        for _ in 0..n {
+            cols.push(r.str()?);
+        }
+        Ok(ViewDef { name, cols, sql: r.str()? })
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Catalog {
+    pub views: HashMap<String, Arc<ViewDef>>,
     pub tables: HashMap<String, Arc<TableDef>>,
     pub indexes: HashMap<String, Arc<IndexDef>>,
     pub stats: HashMap<String, Arc<TableStats>>,
@@ -329,6 +362,10 @@ impl Catalog {
                     let i = IndexDef::decode(&v)?;
                     cat.indexes.insert(lk(&i.name), Arc::new(i));
                 }
+                Some(b'V') => {
+                    let v = ViewDef::decode(&v)?;
+                    cat.views.insert(lk(&v.name), Arc::new(v));
+                }
                 Some(b'S') => {
                     let name = String::from_utf8_lossy(&k[1..]).into_owned();
                     cat.stats.insert(name, Arc::new(TableStats::decode(&v)?));
@@ -353,6 +390,14 @@ impl Catalog {
         let mut k = vec![b'I'];
         k.extend_from_slice(lk(&i.name).as_bytes());
         tree.insert(pager, &k, &i.encode())?;
+        Ok(())
+    }
+
+    pub fn save_view(pager: &mut Pager, v: &ViewDef) -> Result<()> {
+        let tree = Self::tree(pager)?;
+        let mut k = vec![b'V'];
+        k.extend_from_slice(lk(&v.name).as_bytes());
+        tree.insert(pager, &k, &v.encode())?;
         Ok(())
     }
 
