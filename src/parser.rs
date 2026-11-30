@@ -1370,7 +1370,8 @@ mod tests {
         ok("SELECT * FROM t RIGHT JOIN u ON 1");
         ok("SELECT * FROM t FULL OUTER JOIN u ON 1");
         assert_eq!(err_pos("SELECT * FROM t NATURAL JOIN u"), 16);
-        assert_eq!(err_pos("SELECT row_number() OVER (ORDER BY a) FROM t"), 20);
+        ok("SELECT row_number() OVER (PARTITION BY b ORDER BY a DESC) FROM t");
+        assert_eq!(err_pos("SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t"), 31);
         assert_eq!(err_pos("CREATE TABLE t (a FANCYTYPE)"), 18);
         assert_eq!(err_pos("SELECT 1 2"), 9);
     }
