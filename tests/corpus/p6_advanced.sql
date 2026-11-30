@@ -246,3 +246,76 @@ WITH t AS (SELECT k, rv FROM jr WHERE k < 3) SELECT jl.k, lv, t.k, rv FROM jl FU
 SELECT jl.k, lv, s.m FROM jl RIGHT JOIN (SELECT k, MAX(rv) AS m FROM jr GROUP BY k) s ON jl.k = s.k ORDER BY 1, 2, 3
 SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4 LIMIT 4
 SELECT DISTINCT jr.k FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY 1
+CREATE TABLE jw (id INTEGER PRIMARY KEY, g INTEGER, o INTEGER, v INTEGER, s TEXT)
+INSERT INTO jw VALUES (1, 3, 1, -1, 'p')
+INSERT INTO jw VALUES (2, 2, 5, -3, 'q')
+INSERT INTO jw VALUES (3, NULL, 3, 5, 'p')
+INSERT INTO jw VALUES (4, 2, 3, 6, NULL)
+INSERT INTO jw VALUES (5, 3, NULL, 3, 'p')
+INSERT INTO jw VALUES (6, 2, 3, 2, 'p')
+INSERT INTO jw VALUES (7, 3, 1, -3, NULL)
+INSERT INTO jw VALUES (8, 3, 3, 3, 'p')
+INSERT INTO jw VALUES (9, 2, 0, -3, NULL)
+INSERT INTO jw VALUES (10, 2, 4, 4, 'r')
+INSERT INTO jw VALUES (11, 1, NULL, 8, 'p')
+INSERT INTO jw VALUES (12, 3, 5, -3, NULL)
+INSERT INTO jw VALUES (13, NULL, 5, -3, NULL)
+INSERT INTO jw VALUES (14, 3, 2, 6, NULL)
+INSERT INTO jw VALUES (15, 3, 3, NULL, 'r')
+INSERT INTO jw VALUES (16, 2, 0, 5, 'r')
+INSERT INTO jw VALUES (17, NULL, 4, -2, 'r')
+INSERT INTO jw VALUES (18, 1, NULL, NULL, 'r')
+INSERT INTO jw VALUES (19, 1, 4, 1, 'r')
+INSERT INTO jw VALUES (20, 1, 1, 4, 'r')
+INSERT INTO jw VALUES (21, 1, 4, 3, NULL)
+INSERT INTO jw VALUES (22, 2, 1, 4, NULL)
+INSERT INTO jw VALUES (23, 1, 5, 3, 'q')
+INSERT INTO jw VALUES (24, NULL, 3, NULL, NULL)
+INSERT INTO jw VALUES (25, NULL, 0, 8, NULL)
+INSERT INTO jw VALUES (26, 1, 0, -3, 'r')
+INSERT INTO jw VALUES (27, 1, 5, 2, 'r')
+INSERT INTO jw VALUES (28, 1, 5, -2, 'p')
+INSERT INTO jw VALUES (29, 3, 0, 8, NULL)
+INSERT INTO jw VALUES (30, 2, 0, -2, NULL)
+SELECT id, row_number() OVER (ORDER BY id) FROM jw ORDER BY id
+SELECT id, row_number() OVER (ORDER BY o, id) FROM jw ORDER BY id
+SELECT id, g, row_number() OVER (PARTITION BY g ORDER BY o DESC, id) FROM jw ORDER BY id
+SELECT id, o, rank() OVER (ORDER BY o) FROM jw ORDER BY id
+SELECT id, o, dense_rank() OVER (ORDER BY o) FROM jw ORDER BY id
+SELECT id, g, o, rank() OVER (PARTITION BY g ORDER BY o DESC), dense_rank() OVER (PARTITION BY g ORDER BY o DESC) FROM jw ORDER BY id
+SELECT id, o, percent_rank() OVER (ORDER BY o), cume_dist() OVER (ORDER BY o) FROM jw ORDER BY id
+SELECT id, ntile(4) OVER (ORDER BY id) FROM jw ORDER BY id
+SELECT id, g, ntile(3) OVER (PARTITION BY g ORDER BY id) FROM jw ORDER BY id
+SELECT id, ntile(50) OVER (ORDER BY id) FROM jw ORDER BY id LIMIT 8
+SELECT id, v, lag(v) OVER (ORDER BY id), lead(v) OVER (ORDER BY id) FROM jw ORDER BY id
+SELECT id, g, v, lag(v, 2) OVER (PARTITION BY g ORDER BY id), lead(v, 2, -99) OVER (PARTITION BY g ORDER BY id) FROM jw ORDER BY id
+SELECT id, lag(v, 0) OVER (ORDER BY id), lag(v, 1, 0) OVER (ORDER BY id DESC) FROM jw ORDER BY id
+SELECT id, g, first_value(v) OVER (PARTITION BY g ORDER BY id), last_value(v) OVER (PARTITION BY g ORDER BY id) FROM jw ORDER BY id
+SELECT id, g, first_value(v) OVER (PARTITION BY g), last_value(v) OVER (PARTITION BY g) FROM jw ORDER BY id
+SELECT id, g, o, last_value(id) OVER (PARTITION BY g ORDER BY o) FROM jw ORDER BY id
+SELECT id, g, sum(v) OVER (PARTITION BY g), count(v) OVER (PARTITION BY g), count(*) OVER (PARTITION BY g) FROM jw ORDER BY id
+SELECT id, g, avg(v) OVER (PARTITION BY g), min(v) OVER (PARTITION BY g), max(v) OVER (PARTITION BY g) FROM jw ORDER BY id
+SELECT id, o, sum(v) OVER (ORDER BY o), count(*) OVER (ORDER BY o) FROM jw ORDER BY id
+SELECT id, g, o, sum(v) OVER (PARTITION BY g ORDER BY o), max(v) OVER (PARTITION BY g ORDER BY o), min(s) OVER (PARTITION BY g ORDER BY o) FROM jw ORDER BY id
+SELECT id, avg(v) OVER (ORDER BY id) FROM jw ORDER BY id
+SELECT id, sum(v * 2 + 1) OVER (PARTITION BY g ORDER BY id DESC) FROM jw ORDER BY id
+SELECT id, count(*) OVER () FROM jw ORDER BY id LIMIT 3
+SELECT id, sum(v) OVER () FROM jw ORDER BY id LIMIT 3
+SELECT id, count(*) OVER (PARTITION BY g, s) FROM jw ORDER BY id
+SELECT id, count(*) OVER (PARTITION BY o % 2) FROM jw ORDER BY id
+SELECT id, row_number() OVER (ORDER BY id) + 100, rank() OVER (ORDER BY o) * 2 FROM jw ORDER BY id LIMIT 6
+SELECT id FROM jw ORDER BY row_number() OVER (ORDER BY v DESC, id) LIMIT 5
+SELECT id, v FROM jw ORDER BY sum(v) OVER (PARTITION BY g), id
+SELECT * FROM (SELECT id, g, v, rank() OVER (PARTITION BY g ORDER BY v DESC, id) AS rk FROM jw) WHERE rk <= 2 ORDER BY g, rk
+WITH t AS (SELECT id, g, sum(v) OVER (PARTITION BY g) AS gs FROM jw) SELECT DISTINCT g, gs FROM t ORDER BY g
+SELECT jw.id, jl.lv, row_number() OVER (PARTITION BY jl.k ORDER BY jw.id) FROM jw JOIN jl ON jw.g = jl.k ORDER BY jw.id, jl.lv
+SELECT g, row_number() OVER (ORDER BY g) FROM jw WHERE id < 6 ORDER BY id
+SELECT DISTINCT g, sum(v) OVER (PARTITION BY g) FROM jw ORDER BY g
+SELECT id, sum(v) OVER (PARTITION BY g ORDER BY id) AS run FROM jw WHERE g = 2 ORDER BY id
+SELECT * FROM (SELECT g, COUNT(*) AS n FROM jw GROUP BY g) ORDER BY g
+SELECT g, n, rank() OVER (ORDER BY n DESC, g) FROM (SELECT g, COUNT(*) AS n FROM jw GROUP BY g) ORDER BY g
+SELECT id FROM jw WHERE row_number() OVER (ORDER BY id) = 1
+SELECT id, nosuchfn() OVER (ORDER BY id) FROM jw
+SELECT id, row_number(1) OVER (ORDER BY id) FROM jw
+SELECT id, sum(row_number() OVER (ORDER BY id)) OVER () FROM jw
+SELECT id, ntile(0) OVER (ORDER BY id) FROM jw

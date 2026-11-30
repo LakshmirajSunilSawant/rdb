@@ -40,6 +40,8 @@ pub enum Node {
     OneRow,
     /// rows computed at run time (a CTE or FROM-subquery, substituted for its placeholder scan)
     Values { rows: Arc<Vec<Vec<Value>>> },
+    /// the input rows plus one computed column per window function
+    Window { input: Box<Plan>, specs: Vec<WinSpec> },
     Scan { table: Arc<TableDef>, alias: String, access: Access, filter: Option<Expr>, recheck: Option<Expr>, needed: Option<Arc<Vec<bool>>> },
     Filter { input: Box<Plan>, pred: Expr },
     Project { input: Box<Plan>, exprs: Vec<Expr> },
@@ -49,6 +51,16 @@ pub enum Node {
     Join { left: Box<Plan>, right: Box<Plan>, kind: JoinKind, strat: JoinStrategy },
     Aggregate { input: Box<Plan>, groups: Vec<Expr>, aggs: Vec<AggSpec> },
     SetOp { left: Box<Plan>, right: Box<Plan>, op: SetOp },
+}
+
+/// One window function call, bound against the window operator's input schema.
+#[derive(Clone, Debug)]
+pub struct WinSpec {
+    pub name: String,
+    pub args: Vec<Expr>,
+    pub star: bool,
+    pub partition: Vec<Expr>,
+    pub order: Vec<(Expr, bool)>,
 }
 
 /// A subquery lowered out of an expression: planned once, executed once per statement run, and
@@ -338,6 +350,21 @@ pub fn choose_access(cat: &Catalog, t: &Arc<TableDef>, conj: &[Expr], total_rows
 
 // ---------------------------------------------------------------- expression names
 
+pub fn fmt_window(w: &WindowCall, schema: &[ColRef]) -> String {
+    let args: Vec<String> = if w.star { vec!["*".into()] } else { w.args.iter().map(|a| fmt_expr(a, schema)).collect() };
+    let mut over = String::new();
+    if !w.partition.is_empty() {
+        over += &format!("PARTITION BY {}", w.partition.iter().map(|e| fmt_expr(e, schema)).collect::<Vec<_>>().join(", "));
+    }
+    if !w.order.is_empty() {
+        if !over.is_empty() {
+            over.push(' ');
+        }
+        over += &format!("ORDER BY {}", w.order.iter().map(|(e, d)| format!("{}{}", fmt_expr(e, schema), if *d { " DESC" } else { "" })).collect::<Vec<_>>().join(", "));
+    }
+    format!("{}({}) OVER ({over})", w.name, args.join(", "))
+}
+
 pub fn fmt_expr(e: &Expr, schema: &[ColRef]) -> String {
     match e {
         Expr::Lit(Value::Text(s)) => format!("'{s}'"),
@@ -346,6 +373,7 @@ pub fn fmt_expr(e: &Expr, schema: &[ColRef]) -> String {
         Expr::Column { table: Some(t), name } => format!("{t}.{name}"),
         Expr::Column { name, .. } => name.clone(),
         Expr::Slot(i) => schema.get(*i).map(|c| c.name.clone()).unwrap_or_else(|| format!("#{i}")),
+        Expr::Window(w) => fmt_window(w, schema),
         Expr::Unary(UnOp::Neg, x) => format!("-{}", fmt_expr(x, schema)),
         Expr::Unary(UnOp::Plus, x) => fmt_expr(x, schema),
         Expr::Unary(UnOp::Not, x) => format!("NOT {}", fmt_expr(x, schema)),
@@ -521,6 +549,10 @@ fn mark_combined(e: &Expr, lw: usize, need_l: &mut [bool], need_r: &mut [bool]) 
 pub fn prune_columns(plan: &mut Plan, need: &[bool]) {
     match &mut plan.node {
         Node::OneRow | Node::Values { .. } => {}
+        Node::Window { input, .. } => {
+            let all = vec![true; input.schema.len()];
+            prune_columns(input, &all);
+        }
         Node::Scan { filter, recheck, needed, .. } => {
             let mut n = need.to_vec();
             if let Some(f) = filter {
@@ -916,15 +948,32 @@ impl<'a> Planner<'a> {
     }
 
     fn plan_select_simple(&self, sel: &Select) -> Result<Planned> {
-        let lowered = self.lower_select(sel)?;
-        let sel = &lowered;
-        let from_plan = self.plan_from(sel)?;
-        let in_schema = from_plan.schema.clone();
+        let mut lowered = self.lower_select(sel)?;
+        let mut from_plan = self.plan_from(&lowered)?;
+        let mut in_schema = from_plan.schema.clone();
 
-        let any_agg = sel.items.iter().any(|i| matches!(i, SelectItem::Expr(e, _) if e.contains_aggregate()))
-            || sel.having.as_ref().is_some_and(|h| h.contains_aggregate())
-            || sel.order_by.iter().any(|(e, _)| e.contains_aggregate());
-        let is_agg = any_agg || !sel.group_by.is_empty() || sel.having.is_some();
+        let any_agg = lowered.items.iter().any(|i| matches!(i, SelectItem::Expr(e, _) if e.contains_aggregate()))
+            || lowered.having.as_ref().is_some_and(|h| h.contains_aggregate())
+            || lowered.order_by.iter().any(|(e, _)| e.contains_aggregate());
+        let is_agg = any_agg || !lowered.group_by.is_empty() || lowered.having.is_some();
+
+        // window functions: computed by one operator below the projection
+        let has_win = |e: &Expr| {
+            let mut f = false;
+            e.walk(&mut |x| f |= matches!(x, Expr::Window(_)));
+            f
+        };
+        if lowered.filter.iter().chain(lowered.having.iter()).chain(lowered.group_by.iter()).any(has_win) || lowered.joins.iter().filter_map(|j| j.on.as_ref()).any(has_win) {
+            return Err(Error::Sql("misuse of window function: not allowed in WHERE, GROUP BY, HAVING or ON".into()));
+        }
+        let item_win = lowered.items.iter().any(|i| matches!(i, SelectItem::Expr(e, _) if has_win(e))) || lowered.order_by.iter().any(|(e, _)| has_win(e));
+        if item_win {
+            if is_agg {
+                return Err(Error::Sql("window functions cannot be combined with aggregates or GROUP BY in the same query level (use a subquery)".into()));
+            }
+            self.apply_windows(&mut lowered, &mut from_plan, &mut in_schema)?;
+        }
+        let sel = &lowered;
 
         if !is_agg {
             let r = self.resolve(sel, &in_schema, &mut |e| bind(e, &in_schema))?;
@@ -983,6 +1032,64 @@ impl<'a> Planner<'a> {
             plan = Plan { est: (plan.est * 0.5).max(1.0), schema: plan.schema.clone(), node: Node::Filter { input: Box::new(plan), pred: h } };
         }
         self.assemble(sel, plan, r)
+    }
+
+    /// Replace window calls in the SELECT list and ORDER BY by hidden columns `$wN`, and put an
+    /// operator that computes them on top of the FROM plan.
+    fn apply_windows(&self, sel: &mut Select, plan: &mut Plan, in_schema: &mut Vec<ColRef>) -> Result<()> {
+        let base = in_schema.clone();
+        let mut found: Vec<WindowCall> = Vec::new();
+        {
+            let mut sub = |e: &Expr| -> Expr {
+                e.map(&mut |x| match x {
+                    Expr::Window(w) => {
+                        found.push(*w);
+                        Expr::Column { table: None, name: format!("$w{}", found.len() - 1) }
+                    }
+                    other => other,
+                })
+            };
+            for item in sel.items.iter_mut() {
+                if let SelectItem::Expr(e, alias) = item {
+                    if alias.is_none() {
+                        if let Expr::Window(w) = e {
+                            *alias = Some(fmt_window(w, &[]));
+                        }
+                    }
+                    *e = sub(e);
+                }
+            }
+            for (e, _) in sel.order_by.iter_mut() {
+                *e = sub(e);
+            }
+        }
+        let mut specs: Vec<WinSpec> = Vec::new();
+        for w in &found {
+            let nested = |e: &Expr| {
+                let mut f = false;
+                e.walk(&mut |x| f |= matches!(x, Expr::Window(_)));
+                f
+            };
+            if w.args.iter().chain(w.partition.iter()).chain(w.order.iter().map(|(e, _)| e)).any(nested) {
+                return Err(Error::Sql("window function calls cannot be nested".into()));
+            }
+            let bind_all = |v: &[Expr]| -> Result<Vec<Expr>> { v.iter().map(|e| bind(e, &base)).collect() };
+            let mut order = Vec::new();
+            for (e, d) in &w.order {
+                order.push((bind(e, &base)?, *d));
+            }
+            let spec = WinSpec { name: w.name.clone(), args: bind_all(&w.args)?, star: w.star, partition: bind_all(&w.partition)?, order };
+            validate_window(&spec)?;
+            specs.push(spec);
+        }
+        let mut schema = base;
+        for k in 0..specs.len() {
+            schema.push(ColRef { table: String::new(), name: format!("$w{k}"), hidden: true });
+        }
+        let inner = std::mem::replace(plan, Plan { node: Node::OneRow, schema: vec![], est: 1.0 });
+        *plan = Plan { est: inner.est, schema: schema.clone(), node: Node::Window { input: Box::new(inner), specs } };
+        *in_schema = schema;
+        Ok(())
     }
 
     // ------------------------------------------------------------ FROM / WHERE / joins
@@ -1419,6 +1526,11 @@ pub fn explain(p: &Plan, depth: usize, out: &mut Vec<String>) {
     match &p.node {
         Node::OneRow => out.push(format!("{pad}ONE ROW")),
         Node::Values { rows } => out.push(format!("{pad}SUBQUERY RESULT ({} rows){est}", rows.len())),
+        Node::Window { input, specs } => {
+            let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+            out.push(format!("{pad}WINDOW [{}]{est}", names.join(", ")));
+            explain(input, depth + 1, out);
+        }
         Node::Scan { table, alias, access, filter, needed, .. } => {
             let name = if table.name.starts_with('$') {
                 format!("subquery result AS {alias}")
@@ -1536,6 +1648,17 @@ pub fn map_plan_exprs(plan: &mut Plan, f: &mut dyn FnMut(&Expr) -> Expr) {
     }
     match &mut plan.node {
         Node::OneRow | Node::Values { .. } => {}
+        Node::Window { input, specs } => {
+            for s in specs.iter_mut() {
+                for e in s.args.iter_mut().chain(s.partition.iter_mut()) {
+                    *e = f(e);
+                }
+                for (e, _) in s.order.iter_mut() {
+                    *e = f(e);
+                }
+            }
+            map_plan_exprs(input, f);
+        }
         Node::Scan { access, filter, recheck, .. } => {
             match access {
                 Access::Pk(k) | Access::Index(_, k) => kp(k, f),
@@ -1612,10 +1735,27 @@ pub fn inline_tables(plan: &mut Plan, rows: &std::collections::HashMap<String, A
     }
     match &mut plan.node {
         Node::OneRow | Node::Values { .. } | Node::Scan { .. } => {}
-        Node::Filter { input, .. } | Node::Project { input, .. } | Node::Sort { input, .. } | Node::Limit { input, .. } | Node::Distinct { input } | Node::Aggregate { input, .. } => inline_tables(input, rows),
+        Node::Filter { input, .. } | Node::Project { input, .. } | Node::Sort { input, .. } | Node::Limit { input, .. } | Node::Distinct { input } | Node::Aggregate { input, .. } | Node::Window { input, .. } => inline_tables(input, rows),
         Node::SetOp { left, right, .. } | Node::Join { left, right, .. } => {
             inline_tables(left, rows);
             inline_tables(right, rows);
         }
+    }
+}
+
+fn validate_window(s: &WinSpec) -> Result<()> {
+    let n = s.args.len();
+    let ok = match s.name.as_str() {
+        "row_number" | "rank" | "dense_rank" | "percent_rank" | "cume_dist" => n == 0 && !s.star,
+        "ntile" | "first_value" | "last_value" => n == 1 && !s.star,
+        "lag" | "lead" => (1..=3).contains(&n) && !s.star,
+        "count" => s.star || n == 1,
+        "sum" | "avg" | "min" | "max" => n == 1 && !s.star,
+        other => return Err(Error::Sql(format!("no such window function: {other}"))),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Sql(format!("wrong number of arguments to window function {}()", s.name)))
     }
 }

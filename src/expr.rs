@@ -103,6 +103,7 @@ pub fn eval(e: &Expr, row: &[Value], params: &[Value]) -> Result<Value> {
         Expr::Param(i) => params.get(*i).cloned().ok_or_else(|| Error::Sql(format!("missing value for parameter {}", i + 1)))?,
         Expr::Slot(i) => row.get(*i).cloned().ok_or_else(|| Error::Invalid(format!("slot {i} out of range")))?,
         Expr::Column { name, .. } => return Err(Error::Sql(format!("unbound column {name}"))),
+        Expr::Window(_) => return Err(Error::Sql("misuse of window function: allowed only in the SELECT list and ORDER BY".into())),
         Expr::Unary(op, x) => {
             let v = eval(x, row, params)?;
             match op {

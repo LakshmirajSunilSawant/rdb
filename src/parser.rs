@@ -1196,7 +1196,49 @@ impl Parser {
             }
             self.expect_sym(")")?;
             if self.is_kw("over") {
-                return perr(self.pos(), "unsupported: window functions");
+                self.bump();
+                if distinct {
+                    return perr(first_pos, "DISTINCT is not supported in window functions");
+                }
+                if !matches!(self.peek(), Tok::Sym("(")) {
+                    return self.err_here("unsupported: named windows (expected '(' after OVER)");
+                }
+                self.bump();
+                let mut partition = Vec::new();
+                if self.eat_kw("partition") {
+                    self.expect_kw("by")?;
+                    loop {
+                        partition.push(self.expr()?);
+                        if !self.eat_sym(",") {
+                            break;
+                        }
+                    }
+                }
+                let mut order = Vec::new();
+                if self.eat_kw("order") {
+                    self.expect_kw("by")?;
+                    loop {
+                        let e = self.expr()?;
+                        let desc = if self.eat_kw("desc") {
+                            true
+                        } else {
+                            self.eat_kw("asc");
+                            false
+                        };
+                        order.push((e, desc));
+                        if !self.eat_sym(",") {
+                            break;
+                        }
+                    }
+                }
+                if self.is_kw("rows") || self.is_kw("range") || self.is_kw("groups") {
+                    return self.err_here("unsupported: window frame clauses (the default frame is used)");
+                }
+                self.expect_sym(")")?;
+                if star && lname != "count" {
+                    return perr(first_pos, format!("'*' is only valid in COUNT(*), not {lname}"));
+                }
+                return Ok(Expr::Window(Box::new(WindowCall { name: lname, args, star, partition, order })));
             }
             if star && lname != "count" {
                 return perr(first_pos, format!("'*' is only valid in COUNT(*), not {lname}"));

@@ -76,3 +76,18 @@ fn cte_errors_and_explain() {
     assert!(p.contains("SUBQUERY #0") && p.contains("SCAN subquery result AS t"), "{p}");
     cleanup(&path);
 }
+
+#[test]
+fn window_functions_over_groups_need_a_subquery() {
+    let (_db, mut c, path) = open("p8_window");
+    setup(&mut c);
+    let e = err(&mut c, "SELECT x, COUNT(*), rank() OVER (ORDER BY COUNT(*)) FROM a GROUP BY x");
+    assert!(e.contains("subquery"), "{e}");
+    // the supported form: aggregate in a subquery, window outside
+    assert_eq!(q(&mut c, "SELECT x, n, rank() OVER (ORDER BY n DESC) FROM (SELECT x, COUNT(*) AS n FROM a WHERE x IS NOT NULL GROUP BY x) ORDER BY x"), vec!["10|1|2", "20|2|1"]);
+    assert!(err(&mut c, "SELECT id FROM a WHERE rank() OVER (ORDER BY id) = 1").contains("misuse of window function"));
+    assert!(err(&mut c, "SELECT sum(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM a").contains("frame"));
+    let p = q(&mut c, "EXPLAIN SELECT id, row_number() OVER (ORDER BY id) FROM a").join("\n");
+    assert!(p.contains("WINDOW [row_number]"), "{p}");
+    cleanup(&path);
+}

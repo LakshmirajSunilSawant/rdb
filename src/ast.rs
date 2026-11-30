@@ -176,6 +176,9 @@ pub enum Expr {
     InList { expr: Box<Expr>, list: Vec<Expr>, negated: bool },
     Between { expr: Box<Expr>, lo: Box<Expr>, hi: Box<Expr>, negated: bool },
     Func { name: String, args: Vec<Expr>, distinct: bool, star: bool },
+    /// `func(args) OVER (PARTITION BY ... ORDER BY ...)`; the planner replaces it by a column
+    /// computed by a window operator
+    Window(Box<WindowCall>),
     Case { whens: Vec<(Expr, Expr)>, else_: Option<Box<Expr>> },
     Cast { expr: Box<Expr>, ty: ColType },
     /// scalar / EXISTS / IN subqueries as parsed (uncorrelated; lowered by the planner)
@@ -186,6 +189,16 @@ pub enum Expr {
     SubScalar(usize),
     SubExists(usize),
     SubIn { expr: Box<Expr>, idx: usize, negated: bool },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowCall {
+    pub name: String,
+    pub args: Vec<Expr>,
+    pub star: bool,
+    pub partition: Vec<Expr>,
+    /// (expression, descending)
+    pub order: Vec<(Expr, bool)>,
 }
 
 pub const AGGREGATES: [&str; 5] = ["count", "sum", "avg", "min", "max"];
@@ -239,6 +252,11 @@ impl Expr {
                     a.walk(f);
                 }
             }
+            Expr::Window(w) => {
+                for a in w.args.iter().chain(w.partition.iter()).chain(w.order.iter().map(|(e, _)| e)) {
+                    a.walk(f);
+                }
+            }
             Expr::Case { whens, else_ } => {
                 for (c, r) in whens {
                     c.walk(f);
@@ -276,6 +294,13 @@ impl Expr {
                 let a = args.iter().map(|x| x.map(f)).collect();
                 Expr::Func { name: name.clone(), args: a, distinct: *distinct, star: *star }
             }
+            Expr::Window(w) => Expr::Window(Box::new(WindowCall {
+                name: w.name.clone(),
+                args: w.args.iter().map(|x| x.map(f)).collect(),
+                star: w.star,
+                partition: w.partition.iter().map(|x| x.map(f)).collect(),
+                order: w.order.iter().map(|(x, d)| (x.map(f), *d)).collect(),
+            })),
             Expr::Case { whens, else_ } => {
                 let w = whens.iter().map(|(c, r)| (c.map(f), r.map(f))).collect();
                 let e = else_.as_ref().map(|x| Box::new(x.map(f)));
@@ -311,6 +336,21 @@ impl Expr {
                     a.push(f(x)?);
                 }
                 Expr::Func { name: name.clone(), args: a, distinct: *distinct, star: *star }
+            }
+            Expr::Window(w) => {
+                let mut args = Vec::new();
+                for x in &w.args {
+                    args.push(f(x)?);
+                }
+                let mut partition = Vec::new();
+                for x in &w.partition {
+                    partition.push(f(x)?);
+                }
+                let mut order = Vec::new();
+                for (x, d) in &w.order {
+                    order.push((f(x)?, *d));
+                }
+                Expr::Window(Box::new(WindowCall { name: w.name.clone(), args, star: w.star, partition, order }))
             }
             Expr::Case { whens, else_ } => {
                 let mut w = Vec::new();

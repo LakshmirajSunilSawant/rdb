@@ -450,6 +450,7 @@ impl Op for DistinctOp {
 
 // ---------------------------------------------------------------- aggregation
 
+#[derive(Clone)]
 enum AggState {
     Count(i64),
     Sum { int: i64, real: f64, is_real: bool, any: bool },
@@ -458,6 +459,7 @@ enum AggState {
     Max(Option<Value>),
 }
 
+#[derive(Clone)]
 struct GroupState {
     keys: Vec<Value>,
     states: Vec<AggState>,
@@ -621,6 +623,170 @@ impl Op for AggregateOp {
         }
         Ok(self.out.as_mut().unwrap().next())
     }
+}
+
+// ---------------------------------------------------------------- window functions
+
+struct WindowOp {
+    input: Box<dyn Op>,
+    specs: Vec<WinSpec>,
+    out: Option<std::vec::IntoIter<Row>>,
+}
+
+impl Op for WindowOp {
+    fn next(&mut self, cx: &Cx) -> Result<Option<Row>> {
+        if self.out.is_none() {
+            let mut rows = drain(self.input.as_mut(), cx)?;
+            for spec in &self.specs {
+                let col = window_column(spec, &rows, cx.params)?;
+                for (r, v) in rows.iter_mut().zip(col) {
+                    r.push(v);
+                }
+            }
+            self.out = Some(rows.into_iter());
+        }
+        Ok(self.out.as_mut().unwrap().next())
+    }
+}
+
+fn cmp_order_keys(a: &[Value], b: &[Value], order: &[(Expr, bool)]) -> std::cmp::Ordering {
+    for (i, (_, desc)) in order.iter().enumerate() {
+        let o = a[i].total_cmp(&b[i]);
+        let o = if *desc { o.reverse() } else { o };
+        if o != std::cmp::Ordering::Equal {
+            return o;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// One value per input row for a window function (rows keep their input order).
+fn window_column(spec: &WinSpec, rows: &[Row], params: &[Value]) -> Result<Vec<Value>> {
+    let n = rows.len();
+    let mut out = vec![Value::Null; n];
+    // partitions, in order of first appearance
+    let mut index: FxMap<Vec<u8>, usize> = FxMap::default();
+    let mut parts: Vec<Vec<usize>> = Vec::new();
+    let mut kb: Vec<u8> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        kb.clear();
+        for e in &spec.partition {
+            let v = eval_ref(e, r, params)?;
+            encode_key_value_norm(&mut kb, &v);
+        }
+        match index.get(kb.as_slice()) {
+            Some(&p) => parts[p].push(i),
+            None => {
+                index.insert(kb.clone(), parts.len());
+                parts.push(vec![i]);
+            }
+        }
+    }
+    let ordered = !spec.order.is_empty();
+    let mut okeys: Vec<Vec<Value>> = Vec::new();
+    if ordered {
+        for r in rows {
+            let mut k = Vec::with_capacity(spec.order.len());
+            for (e, _) in &spec.order {
+                k.push(eval(e, r, params)?);
+            }
+            okeys.push(k);
+        }
+    }
+    let agg_spec = AggSpec { func: spec.name.clone(), arg: spec.args.first().cloned(), distinct: false };
+    let is_agg = matches!(spec.name.as_str(), "count" | "sum" | "avg" | "min" | "max");
+    for mut idxs in parts {
+        let len = idxs.len();
+        if ordered {
+            idxs.sort_by(|&a, &b| cmp_order_keys(&okeys[a], &okeys[b], &spec.order));
+        }
+        // peer groups: rows that compare equal on the ORDER BY keys (all rows when there is no ORDER BY)
+        let mut peer_start = vec![0usize; len];
+        for j in 1..len {
+            let same = !ordered || cmp_order_keys(&okeys[idxs[j]], &okeys[idxs[j - 1]], &spec.order) == std::cmp::Ordering::Equal;
+            peer_start[j] = if same { peer_start[j - 1] } else { j };
+        }
+        let mut peer_end = vec![len.saturating_sub(1); len];
+        for j in (0..len.saturating_sub(1)).rev() {
+            peer_end[j] = if peer_start[j + 1] == peer_start[j] { peer_end[j + 1] } else { j };
+        }
+        if is_agg {
+            let aggs = std::slice::from_ref(&agg_spec);
+            if !ordered {
+                let mut g = new_group(Vec::new(), aggs);
+                for &i in &idxs {
+                    update_group(&mut g, aggs, &rows[i], params)?;
+                }
+                let v = finish_group(g).swap_remove(0);
+                for &i in &idxs {
+                    out[i] = v.clone();
+                }
+            } else {
+                // default frame: from the partition start through the last peer of the current row
+                let mut g = new_group(Vec::new(), aggs);
+                let mut j = 0;
+                while j < len {
+                    let end = peer_end[j];
+                    for &i in &idxs[j..=end] {
+                        update_group(&mut g, aggs, &rows[i], params)?;
+                    }
+                    let v = finish_group(g.clone()).swap_remove(0);
+                    for &i in &idxs[j..=end] {
+                        out[i] = v.clone();
+                    }
+                    j = end + 1;
+                }
+            }
+            continue;
+        }
+        let mut dense = 0i64;
+        for j in 0..len {
+            let i = idxs[j];
+            if j == 0 || peer_start[j] == j {
+                dense += 1;
+            }
+            out[i] = match spec.name.as_str() {
+                "row_number" => Value::Int(j as i64 + 1),
+                "rank" => Value::Int(peer_start[j] as i64 + 1),
+                "dense_rank" => Value::Int(dense),
+                "percent_rank" => Value::Real(if len <= 1 { 0.0 } else { peer_start[j] as f64 / (len - 1) as f64 }),
+                "cume_dist" => Value::Real((peer_end[j] + 1) as f64 / len as f64),
+                "ntile" => {
+                    let nb = match eval(&spec.args[0], &rows[i], params)? {
+                        Value::Int(k) if k > 0 => k as usize,
+                        _ => return Err(Error::Sql("argument of ntile must be a positive integer".into())),
+                    };
+                    let (base, extra) = (len / nb, len % nb);
+                    let bucket = if j < extra * (base + 1) { j / (base + 1) } else { extra + (j - extra * (base + 1)) / base.max(1) };
+                    Value::Int(bucket as i64 + 1)
+                }
+                "lag" | "lead" => {
+                    let off = match spec.args.get(1) {
+                        Some(e) => match eval(e, &rows[i], params)? {
+                            Value::Int(k) if k >= 0 => k as usize,
+                            _ => return Err(Error::Sql(format!("argument of {} must be a non-negative integer", spec.name))),
+                        },
+                        None => 1,
+                    };
+                    let target = if spec.name == "lag" { j.checked_sub(off) } else { j.checked_add(off).filter(|t| *t < len) };
+                    match target {
+                        Some(t) => eval(&spec.args[0], &rows[idxs[t]], params)?,
+                        None => match spec.args.get(2) {
+                            Some(e) => eval(e, &rows[i], params)?,
+                            None => Value::Null,
+                        },
+                    }
+                }
+                "first_value" => eval(&spec.args[0], &rows[idxs[0]], params)?,
+                "last_value" => {
+                    let last = if ordered { peer_end[j] } else { len - 1 };
+                    eval(&spec.args[0], &rows[idxs[last]], params)?
+                }
+                other => return Err(Error::Sql(format!("no such window function: {other}"))),
+            };
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- joins
@@ -1016,6 +1182,7 @@ pub fn build(plan: &Plan) -> Box<dyn Op> {
     match &plan.node {
         Node::OneRow => Box::new(OneRowOp(false)),
         Node::Values { rows } => Box::new(ValuesOp { rows: rows.clone(), pos: 0 }),
+        Node::Window { input, specs } => Box::new(WindowOp { input: build(input), specs: specs.clone(), out: None }),
         Node::Scan { table, access, filter, recheck, needed, .. } => Box::new(ScanOp { table: table.clone(), access: access.clone(), filter: filter.clone(), recheck: recheck.clone(), exact: std::cell::Cell::new(true), needed: needed.clone(), cursor: None }),
         Node::Filter { input, pred } => Box::new(FilterOp { input: build(input), pred: pred.clone() }),
         Node::Project { input, exprs } => Box::new(ProjectOp::new(build(input), exprs.clone())),
