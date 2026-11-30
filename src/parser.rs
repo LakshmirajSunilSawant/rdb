@@ -1325,7 +1325,9 @@ mod tests {
         assert_eq!(err_pos("SELECT CAST(1 AS FANCY)"), 17);
         ok("SELECT * FROM (SELECT 1) AS s");
         assert_eq!(err_pos("SELECT * FROM (1)"), 15);
-        assert_eq!(err_pos("SELECT * FROM t RIGHT JOIN u ON 1"), 16);
+        ok("SELECT * FROM t RIGHT JOIN u ON 1");
+        ok("SELECT * FROM t FULL OUTER JOIN u ON 1");
+        assert_eq!(err_pos("SELECT * FROM t NATURAL JOIN u"), 16);
         assert_eq!(err_pos("SELECT row_number() OVER (ORDER BY a) FROM t"), 20);
         assert_eq!(err_pos("CREATE TABLE t (a FANCYTYPE)"), 18);
         assert_eq!(err_pos("SELECT 1 2"), 9);
