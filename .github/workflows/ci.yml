@@ -50,3 +50,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 60 hard kills of a committing process
         run: cargo run --release --bin crashkill -- 60
+
+  # Ratio guard: rdb vs SQLite on a smaller data set. Shared CI runners are noisy, so this job is
+  # informational (it cannot fail the workflow) but a red mark here means a ratio left its limit.
+  benchmark:
+    name: benchmark ratios vs SQLite (informational)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench
+      - name: build benchmark (compiles SQLite from source)
+        working-directory: bench
+        run: cargo build --release --bin bench
+      - name: 100,000-row benchmark
+        working-directory: bench
+        run: |
+          ./target/release/bench --rows 100000 --secs 5 | tee bench.txt
+          { echo '### rdb vs SQLite (100,000 rows)'; echo; grep '^|' bench.txt; echo; grep 'workloads pass' bench.txt; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q ' of 8 workloads pass' bench.txt
+          test "$(grep -c 'FAIL' bench.txt)" = "0"

@@ -90,10 +90,18 @@ does the same with a real OS process killed mid-commit.
 * Joins are left-deep; for up to four inner-joined tables every order is costed. Strategy per join: nested loop, hash join
   (build on the smaller side) or index nested loop.
 * `prune_columns` tells each scan which columns the query reads, and rows decode only those.
-* The executor is a Volcano model (`exec.rs`, `trait Op`): each operator's `next()` returns one row. The hot operators (scan, filter, project, aggregate, hash join) also implement `next_into(&mut row)`, which fills one reused buffer, so a scan allocates nothing per row beyond text values. Subqueries
-  (uncorrelated) are run once per statement and substituted as literals (`resolve_subs` / `subst` in `db.rs`).
+* The executor is a Volcano model (`exec.rs`, `trait Op`): each operator's `next()` returns one row. The hot operators (scan, filter, project, aggregate, hash join) also implement `next_into(&mut row)`, which fills one reused buffer, so a scan allocates nothing per row beyond text values. Uncorrelated subqueries are run once per statement and substituted as literals (`resolve_subs` / `subst` in `db.rs`); see section 5 for the other query features.
 
-## 5. Decisions and trade-offs worth being able to defend
+## 5. Query features built on the planner
+
+* **CTEs, FROM-subqueries, views.** The planner plans the inner SELECT, registers it as a *placeholder table* (`$d3`, with the inner query's column names) and plans the outer query as if that table existed. At run time the inner plan is executed once and every scan of the placeholder is replaced by a `Values` node holding the rows (`inline_tables` in `plan.rs`, `resolve_subs` in `db.rs`). A CTE named twice is computed once. A view is the same thing with the SQL text read from the catalog (`ViewDef`, catalog key `V`).
+* **Correlated subqueries.** While a subquery is planned, any column that does not resolve in its own FROM but does in the enclosing query's schema is rewritten to a parameter `OUTER_BASE + k` and recorded. The subquery is then a `SubCorr` expression listing the outer expressions it reads. At run time `make_runner` (`db.rs`) turns it into a closure: given the outer values, substitute them for the parameters, run the plan, and remember the result per value tuple. Because the outer value becomes a literal in the plan, an index on the inner column is used as a normal key lookup.
+* **Window functions.** The calls in the SELECT list / ORDER BY are replaced by hidden columns `$w0, $w1, ...` and a `Window` operator sits under the projection. It reads all rows, splits them into partitions, sorts each by the window's ORDER BY, finds peer groups (rows equal on the sort keys) and fills one column per call. Aggregates reuse the GROUP BY accumulator: with an ORDER BY the running value is read after each peer group, which is exactly the default `RANGE UNBOUNDED PRECEDING` frame.
+* **RIGHT / FULL joins.** The hash and nested-loop joins keep a "matched" flag per build row; when the probe side is exhausted they emit the unmatched build rows padded with NULLs (and FULL also pads unmatched probe rows). With such a join in the chain the planner pushes no filter below any join, which is always correct.
+* **INSERT OR REPLACE / IGNORE.** `conflicting_rows` (`table.rs`) finds the live rows that share the new row's primary key or a unique-index key; REPLACE tombstones them and inserts, IGNORE skips a row that raises a constraint error. Constraint checks all happen before the first write, so a skipped row leaves nothing behind.
+* **ALTER TABLE ADD COLUMN.** Only the catalog entry changes. Stored rows are not rewritten: decoding a row that ends early fills the missing trailing columns with the column's DEFAULT (`decode_row_with`).
+
+## 6. Decisions and trade-offs worth being able to defend
 
 | decision | why | cost |
 |---|---|---|
@@ -101,10 +109,10 @@ does the same with a real OS process killed mid-commit.
 | One writer at a time | no write-write interleaving; recovery is simple and provably correct | write throughput is one transaction at a time (group commit softens the fsync cost) |
 | Versions as separate B+ tree entries | no in-place updates, so no reader locks; rollback = restore pages | space bloat until vacuum; every update writes a full new row |
 | One global page-cache lock | simple, safe; held only about a microsecond per operation | the real scalability ceiling; cache misses do disk I/O under it |
-| Uncorrelated subqueries only | resolved once, substituted as literals; keeps the executor simple | correlated subqueries are rejected |
+| Correlated subqueries re-run per distinct outer value | general (any subquery shape works) and exactly SQLite's semantics; results are remembered per outer-value tuple and an inner index is used for each probe | no decorrelation into joins, so a correlation on a high-cardinality column runs the subquery once per value; only one level of correlation |
 | Simulated crash disk | thousands of crash points in seconds, with controlled torn writes | models write-cache loss, not every hardware behaviour (lying fsync) |
 
-## 6. Self-test (answer without looking, then check)
+## 7. Self-test (answer without looking, then check)
 
 1. Why can the same transaction appear twice for one page in the WAL, and why is that still correct?
 2. What exactly makes a transaction durable? What is the *earliest* moment it may be reported committed?
@@ -120,6 +128,10 @@ does the same with a real OS process killed mid-commit.
 12. Which results in the benchmark table are flattered by the environment, and why shouldn't you claim "faster than SQLite"?
 13. What anomaly does snapshot isolation allow, and how would you prevent it (what would it cost)?
 14. How does group commit reduce fsyncs without ever acknowledging an un-fsynced commit?
+15. How can a CTE be used twice in one query, joined to itself, yet be computed once?
+16. A correlated `EXISTS (SELECT 1 FROM b WHERE b.k = a.k)` over 100,000 outer rows with 50 distinct `k` values: how many times does the subquery run, and why does an index on `b.k` still matter?
+17. Why does `rank() OVER (ORDER BY x)` give tied rows the same value, and how does a running `sum() OVER (ORDER BY x)` treat ties?
+18. Why does the planner push no filters below the joins when a RIGHT or FULL join is present?
 
 <details><summary>Answers</summary>
 
@@ -137,5 +149,9 @@ does the same with a real OS process killed mid-commit.
 12. Point lookup and mixed OLTP: SQLite is unusually slow on this Windows machine (about 20 us per lookup; rollback-journal mode serialises threads), so those ratios flatter rdb. Scans and joins are about 1.3-1.7x slower than SQLite (they were 1.8-2.6x before the executor pass that stopped allocating a row per record).
 13. Write skew. Serializable snapshot isolation (tracking read-write dependencies between concurrent transactions) would prevent it, at the cost of tracking reads and some extra aborts.
 14. One leader fsyncs everything appended so far; each committer waits in `sync_to` until `durable_lsn >= its commit LSN`. Followers return only after a leader's fsync covered their records.
+15. Every scan of the CTE's placeholder table is replaced by the same `Values` node (one `Arc` of the rows), computed once in `resolve_subs` before the main plan runs.
+16. 50 times (results are remembered per distinct outer value). The index turns each of those 50 runs from a scan of `b` into a key lookup, because the outer value is substituted into the plan as a literal before it is planned for execution.
+17. Rows that compare equal on the ORDER BY keys form a peer group and share a rank. The running aggregate is read after the whole peer group has been added, so tied rows get the same total (the default `RANGE` frame), not a per-row prefix sum.
+18. A filter on the nullable side of an outer join cannot be applied before the join without changing which rows get NULL-padded (a pushed `WHERE r.x = 1` would turn the unmatched left rows into matches). Evaluating the WHERE after all joins is always right.
 
 </details>

@@ -5,7 +5,7 @@
 //!   rdb <database> --batch         machine protocol: one statement per stdin line; the reply is
 //!                                  R<TAB>row lines, then "OK<TAB>n" or "ERR<TAB>message", then END
 //!
-//! Dot-commands: .help .tables .schema .indexes .check .checkpoint .stats .pages .page .tree .wal
+//! Dot-commands: .help .tables .views .schema .indexes .check .checkpoint .stats .pages .page .tree .wal
 //! .timer .headers .read .quit
 
 use rdb::db::{Connection, Database, QueryResult};
@@ -106,12 +106,20 @@ impl Shell {
         match cmd {
             ".quit" | ".exit" | ".q" => return false,
             ".help" => println!(
-                ".tables               list tables\n.schema [table]       show table definitions\n.indexes [table]      list indexes\n.check                full integrity check (checksums, trees, indexes, page accounting)\n.checkpoint           flush dirty pages and truncate the WAL\n.stats                cache / WAL statistics\n.pages [from] [n]     page headers (type, LSN, slots, checksum)\n.page <id>            decode one B+ tree page\n.tree <table|index>   shape of a B+ tree\n.wal [n]              show WAL records\n.timer on|off         time statements\n.headers on|off       column headers\n.mode table|list|csv  output format\n.read <file>          run SQL from a file\n.quit"
+                ".tables               list tables\n.views                list views\n.schema [table]       show table definitions\n.indexes [table]      list indexes\n.check                full integrity check (checksums, trees, indexes, page accounting)\n.checkpoint           flush dirty pages and truncate the WAL\n.stats                cache / WAL statistics\n.pages [from] [n]     page headers (type, LSN, slots, checksum)\n.page <id>            decode one B+ tree page\n.tree <table|index>   shape of a B+ tree\n.wal [n]              show WAL records\n.timer on|off         time statements\n.headers on|off       column headers\n.mode table|list|csv  output format\n.read <file>          run SQL from a file\n.quit"
             ),
             ".tables" => {
                 let mut names: Vec<_> = cat.tables.values().map(|t| t.name.clone()).collect();
                 names.sort();
                 println!("{}", names.join("  "));
+            }
+            ".views" => {
+                let mut v: Vec<_> = cat.views.values().collect();
+                v.sort_by(|a, b| a.name.cmp(&b.name));
+                for view in v {
+                    let cols = if view.cols.is_empty() { String::new() } else { format!(" ({})", view.cols.join(", ")) };
+                    println!("CREATE VIEW {}{} AS {};", view.name, cols, view.sql);
+                }
             }
             ".schema" => {
                 let mut tabs: Vec<_> = cat.tables.values().collect();

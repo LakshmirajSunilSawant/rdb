@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/LakshmirajSunilSawant/rdb/actions/workflows/ci.yml/badge.svg)](https://github.com/LakshmirajSunilSawant/rdb/actions/workflows/ci.yml)
 
-Single-node, one database per file. SQL subset, B+ tree storage on 8 KB pages, write-ahead log with
-crash recovery, snapshot isolation, cost-based planner, command-line shell.
+Single-node, one database per file. SQL subset (joins, subqueries, CTEs, views, window functions), B+ tree storage on 8 KB pages,
+write-ahead log with crash recovery, snapshot isolation, cost-based planner, command-line shell.
 No third-party dependencies in the engine (SQLite appears only in the `bench/` harness, as the reference).
 
 ## Demo
@@ -98,10 +98,15 @@ cargo test --release           everything below except the long gate runs
 
 ## SQL supported
 
-`CREATE TABLE` / `CREATE [UNIQUE] INDEX` / `DROP`, `INSERT` (`VALUES` or `SELECT`), `SELECT` with `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT/OFFSET`, `DISTINCT`, inner / left / cross joins, aggregates `COUNT SUM AVG MIN MAX` (+ `DISTINCT`), `UPDATE`, `DELETE`, `BEGIN/COMMIT/ROLLBACK`, `?` parameters with prepared statements, `EXPLAIN`, `ANALYZE`, `VACUUM`, `PRAGMA integrity_check` and `PRAGMA table_info(t)`.
+`CREATE TABLE` / `CREATE [UNIQUE] INDEX` / `CREATE VIEW` / `DROP`, `INSERT` (`VALUES` or `SELECT`), `SELECT` with `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT/OFFSET`, `DISTINCT`, inner / left / right / full / cross joins, aggregates `COUNT SUM AVG MIN MAX` (+ `DISTINCT`), `UPDATE`, `DELETE`, `BEGIN/COMMIT/ROLLBACK`, `?` parameters with prepared statements, `EXPLAIN`, `ANALYZE`, `VACUUM`, `PRAGMA integrity_check` and `PRAGMA table_info(t)`.
 
-Beyond the PRD's core scope:
-* **Subqueries**: `x IN (SELECT ..)`, `NOT IN`, scalar `(SELECT ..)`, `EXISTS` / `NOT EXISTS`, usable in `SELECT`, `WHERE`, `UPDATE`/`DELETE`/`INSERT`. They must be **uncorrelated**: each is planned once, run once per statement execution, and its result substituted. A reference to an outer column is rejected with "no such column".
+Beyond the PRD's core scope (each of these is checked against SQLite, see Verification):
+* **CTEs, subqueries in `FROM`, and views**: `WITH name [(cols)] AS (SELECT ..), ... SELECT ..`, `FROM (SELECT ..) AS t`, `CREATE VIEW v [(cols)] AS SELECT ..` / `DROP VIEW`. A CTE, derived table or view is computed once per statement run and its rows replace the scan of a placeholder table, so it joins, filters, aggregates and nests like any table. Views are stored (as SQL text) in the catalog, survive restarts, and are checked when created (unlike SQLite, a view over a missing table or with a wrong column list is rejected immediately). Not supported: `WITH RECURSIVE`, writing through a view.
+* **Subqueries**: `x IN (SELECT ..)`, `NOT IN`, scalar `(SELECT ..)`, `EXISTS` / `NOT EXISTS`, usable in `SELECT`, `WHERE`, `ORDER BY`, `UPDATE`/`DELETE`/`INSERT`. Uncorrelated ones are planned once and run once per statement execution. **Correlated** ones (they read a column of the enclosing query, one level up) are re-run for each distinct set of outer values and the result is remembered, so a low-cardinality correlation costs little; an index on the inner column is used for every probe. Correlation through two levels is rejected.
+* **Window functions**: `row_number rank dense_rank percent_rank cume_dist ntile lag lead first_value last_value` and `count sum avg min max` with `OVER (PARTITION BY .. ORDER BY ..)`, using the default frame (the whole partition without `ORDER BY`, otherwise start of partition through the last peer row). Not supported: explicit frames (`ROWS BETWEEN ..`), named windows, and a window function in the same query level as `GROUP BY` / aggregates (put the aggregate in a subquery).
+* **`RIGHT` and `FULL` joins** (`OUTER` optional), with hash and nested-loop execution that tracks unmatched rows. `NATURAL` and `USING` joins are rejected.
+* **`INSERT OR REPLACE` / `REPLACE INTO` / `INSERT OR IGNORE`**: a replace deletes the rows that hold the same primary key or unique-index key, an ignore skips the offending row (including a `NOT NULL` violation).
+* **`ALTER TABLE .. ADD [COLUMN]`** (nullable, or with a `DEFAULT`; rows written earlier read the default; no `PRIMARY KEY` / `UNIQUE` columns). Other `ALTER` actions are rejected.
 * **Set operations**: `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` (chained, with a trailing `ORDER BY` by output column name or position, and `LIMIT/OFFSET`).
 * **`INSERT ... SELECT`** (the source is fully read before any row is written, so `INSERT INTO t SELECT .. FROM t` is safe).
 * **`CAST(x AS INTEGER|REAL|TEXT|BLOB)`** with SQLite's conversion rules, and the functions `replace trim ltrim rtrim instr` (in addition to `abs length upper lower substr round coalesce ifnull nullif typeof min/max(a,b,..)`).
@@ -109,7 +114,7 @@ Beyond the PRD's core scope:
 
 Types `INTEGER REAL TEXT BLOB BOOLEAN` (strict: no silent coercion), constraints `PRIMARY KEY UNIQUE NOT NULL DEFAULT`.
 
-Not supported (rejected with a position-tagged error): correlated subqueries, subqueries in `FROM`, views, CTEs, triggers, window functions, `RIGHT/FULL` joins, `ALTER`, `INSERT OR REPLACE`.
+Not supported (rejected with a position-tagged error): recursive CTEs, triggers, window frames and named windows, `NATURAL`/`USING` joins, `INSERT OR FAIL/ROLLBACK`, `ALTER` actions other than `ADD COLUMN`, foreign keys, `CHECK`.
 
 ## Verification
 
@@ -117,13 +122,16 @@ Not supported (rejected with a position-tagged error): correlated subqueries, su
 |---|---|---|
 | pager: 1,000,000 raw pages round-trip with checksums | `RDB_GATE_PAGES=1000000 cargo test --release gate_raw` | pass |
 | B+ tree: 1,000,000 random operations keep the tree valid | `RDB_GATE_OPS=1000000 cargo test --release gate_random` | pass |
-| shared corpus matches SQLite | `tests/corpus/make_corpus.py` records SQLite's answers; `cargo test --test corpus` | 1,596 statements (indexes, ANALYZE, DML, subqueries, set operations, CAST), 0 differences |
-| crash recovery, >= 10,000 kill points | `RDB_CRASH_POINTS=10000 cargo test --release --test crash random_kill` | pass (re-run after the executor and page-cache changes): 10,000 kill points, 7,288 power losses inside the workload; recovery redid 196,471 pages and undid 637; 5,728 in-doubt commits resolved all-or-nothing; 0 lost commits, 0 visible uncommitted rows; every recovered file passed `verify()` |
+| shared corpus matches SQLite | `tests/corpus/make_corpus.py` records SQLite's answers; `cargo test --test corpus` | 1,917 statements (indexes, ANALYZE, DML, subqueries, set operations, CAST, then CTEs, views, outer joins, window functions, correlated subqueries, `INSERT OR REPLACE`, `ALTER TABLE`), 0 differences |
+| crash recovery, >= 10,000 kill points | `RDB_CRASH_POINTS=10000 cargo test --release --test crash random_kill` | pass (re-run on the final code, after every feature below was added): 10,000 kill points, 7,288 power losses inside the workload; recovery redid 196,471 pages and undid 637; 5,728 in-doubt commits resolved all-or-nothing; 0 lost commits, 0 visible uncommitted rows; every recovered file passed `verify()` |
 | real process kills | `crashkill 150` (hard kill of a committing child process, restart, check) | pass (re-run on the final code): 150 kills, 0 lost commits, no partial transaction, `verify()` clean |
 | snapshot isolation | `cargo test --test concurrency` | pass |
 | differential fuzzing against SQLite, 1,000,000 random statements | `bench/` -> `fuzz --queries 250000 --seed S` (seeds 21-24) | pass: 1,000,000 statements (849,662 SELECTs), 0 result mismatches, 0 integrity problems; DML outcomes and row counts agreed throughout |
 | ... and again after adding subqueries, set operations, `CAST`, new functions | `fuzz --queries 100000 --seed S` (seeds 31-34, plus 5) | pass: 430,000 more statements, 0 mismatches, 0 integrity problems |
 | ... and again after the executor speed-up (reused row buffers, integer join keys, page-cache hashing) | `fuzz --queries 150000 --seed S` (seeds 41, 42, 51, 52, 53, 61) | pass: 900,000 more statements, 0 mismatches, 0 integrity problems |
+| ... and again on the final code, with CTEs, views, windows, correlated subqueries and outer joins in the engine | `fuzz --queries 150000 --seed S` (seeds 71, 72, 73) | pass: 450,000 more statements, 0 mismatches, 0 integrity problems (the fuzzer's generator does not emit the newer syntax; it proves the older paths were not disturbed, and the corpus covers the new ones) |
+
+How the tests work, what bugs they found and what they do not prove: [docs/TESTING.md](docs/TESTING.md). A guided tour of the code: [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
 The simulated crash disk drops, lands, or tears (at 512-byte sectors) every write that was not fsynced when the plug is pulled, then the engine restarts on the surviving bytes.
 
@@ -133,6 +141,9 @@ The simulated crash disk drops, lands, or tears (at 512-byte sectors) every writ
 * `fsync` honesty depends on the disk. Drives that acknowledge flushes they have not performed would break the durability claim. The benchmark numbers below were produced on the hardware listed there.
 * Statistics are only refreshed by `ANALYZE`; without them the planner uses cheap row-count hints and SQLite-like defaults.
 * Hash aggregation and sorts are in memory.
+* A CTE, FROM-subquery or view is computed in full, in memory, once per statement run; filters from the outer query are not pushed into it, so a view over a large table that the outer query filters down is slower than the same query written by hand.
+* Correlated subqueries are not turned into joins: they run once per distinct outer value (results are remembered), so a correlation on a high-cardinality column is much slower than the equivalent join.
+* Window functions read and sort their whole input in memory.
 
 ## Benchmarks against SQLite
 
@@ -146,21 +157,21 @@ run `bench.exe` (defaults: 1,000,000 rows, 60 s concurrent run) and `fuzz.exe --
 
 | workload | rdb | SQLite (default) | SQLite (64 MB cache) | ratio | criterion | |
 |---|---|---|---|---|---|---|
-| bulk load, 1M rows in batches of 1,000 | 2.64 s | 2.16 s | 2.26 s | 1.22x slower | within 3x | PASS |
-| point lookup, 100k random by PK (median) | 1.90 us | 22.0 us | 22.1 us | 0.09x | within 2x | PASS |
-| range scan, 1% key range (10k rows) | 1.29 ms | 1.03 ms | 1.06 ms | 1.26x slower | within 2x | PASS |
-| aggregate, GROUP BY 1,000 groups (COUNT, AVG) | 105.2 ms | 162.6 ms | 159.0 ms | 0.65x (rdb faster) | within 2x | PASS |
-| join 100k x 1M, no index | 220.7 ms | 159.1 ms | - | 1.39x slower | within 3x | PASS |
-| join 100k x 1M, index on the FK | 262.9 ms | 155.9 ms | - | 1.69x slower | within 3x | PASS |
-| mixed OLTP, 8 threads, 70/20/10 (ops/s) | 28,943 | 1,966 | - | 14.7x faster | within 3x | PASS |
-| concurrent reads, 8 readers + 1 writer, 60 s (reads/s) | 163,212 | 179,048 (WAL) | - | 1.10x slower | within 2x | PASS |
+| bulk load, 1M rows in batches of 1,000 | 2.72 s | 2.64 s | 2.51 s | 1.03x slower | within 3x | PASS |
+| point lookup, 100k random by PK (median) | 1.80 us | 21.3 us | 21.3 us | 0.08x | within 2x | PASS |
+| range scan, 1% key range (10k rows) | 1.38 ms | 1.00 ms | 1.01 ms | 1.37x slower | within 2x | PASS |
+| aggregate, GROUP BY 1,000 groups (COUNT, AVG) | 98.3 ms | 158.8 ms | 199.3 ms | 0.62x (rdb faster) | within 2x | PASS |
+| join 100k x 1M, no index | 212.3 ms | 152.8 ms | - | 1.39x slower | within 3x | PASS |
+| join 100k x 1M, index on the FK | 273.9 ms | 158.0 ms | - | 1.73x slower | within 3x | PASS |
+| mixed OLTP, 8 threads, 70/20/10 (ops/s) | 28,385 | 1,349 | - | 21x faster | within 3x | PASS |
+| concurrent reads, 8 readers + 1 writer, 60 s (reads/s) | 159,033 | 171,376 (WAL) | - | 1.08x slower | within 2x | PASS |
 
-8 of 8 criteria met on the final code, in one full run made while the laptop was in a quiet phase (SQLite's own numbers match its quiet-phase numbers from the first version of this table, so the comparison is like for like).
+8 of 8 criteria met on the final code (after the query features below were added), in one full run made while the laptop was in a quiet phase (SQLite's own numbers match its quiet-phase numbers from the first version of this table, so the comparison is like for like).
 
-**What changed since the first version of this table.** An executor pass removed per-row allocation from the hot path: operators now fill a reused row buffer (`Op::next_into`), the table cursor decodes into flat storage, a global aggregate keeps one running state instead of hashing an empty key, a hash join on a single integer key uses an `i64` map, and the page cache uses a faster hasher with one lookup per cache hit. Allocations per scanned row fell from 1-3 to 0-2 (`COUNT(*)` 1.02 -> 0.02, `SELECT id` 2.02 -> 1.02). Ratios against SQLite in quiet-phase runs, before -> after: range scan 1.76x -> 1.26x slower; aggregate 0.94x -> 0.65x; joins 2.40x / 2.63x -> 1.39x / 1.69x slower; bulk load 1.02x -> 1.22x slower and concurrent reads 1.21x -> 1.10x slower (both within run-to-run noise). Every change was re-checked against the SQLite corpus, 900,000 more fuzz statements (0 mismatches), the 10,000 kill points and 150 process kills.
+**What changed since the first version of this table.** An executor pass removed per-row allocation from the hot path: operators now fill a reused row buffer (`Op::next_into`), the table cursor decodes into flat storage, a global aggregate keeps one running state instead of hashing an empty key, a hash join on a single integer key uses an `i64` map, and the page cache uses a faster hasher with one lookup per cache hit. Allocations per scanned row fell from 1-3 to 0-2 (`COUNT(*)` 1.02 -> 0.02, `SELECT id` 2.02 -> 1.02). Ratios against SQLite in quiet-phase runs, before -> after: range scan 1.76x -> 1.37x slower; aggregate 0.94x -> 0.62x; joins 2.40x / 2.63x -> 1.39x / 1.73x slower; bulk load 1.02x -> 1.03x and concurrent reads 1.21x -> 1.08x slower (both unchanged within noise). Every change was re-checked against the SQLite corpus, the fuzzer, the 10,000 kill points and 150 process kills, and the whole run was repeated once more after the later query features (CTEs, views, windows, correlated subqueries, outer joins) were added: they did not slow these workloads.
 
 Notes on reading these numbers honestly:
-* On this machine SQLite's per-call latency is high (about 22 us per point lookup, and 170 us in slow phases) - Windows file-cache reads and its small default cache - so the point-lookup and mixed-OLTP ratios flatter rdb. The scan, join and aggregate rows are the meaningful comparison: rdb is about 1.3-1.7x slower than SQLite on scans and joins, faster on this aggregate, and roughly level on bulk load and concurrent reads.
+* On this machine SQLite's per-call latency is high (about 21 us per point lookup, and 170 us in slow phases) - Windows file-cache reads and its small default cache - so the point-lookup and mixed-OLTP ratios flatter rdb. The scan, join and aggregate rows are the meaningful comparison: rdb is about 1.3-1.7x slower than SQLite on scans and joins, faster on this aggregate, and roughly level on bulk load and concurrent reads.
 * Run-to-run variance on this laptop is large: in a slow phase the same binary takes 2-5x longer in absolute time (SQLite included), and ratios shift by up to about 0.3. Re-run `bench.exe` to reproduce, and compare ratios only.
 * The join "with index" row uses a hash join, and that is the right plan: forcing the index nested-loop plan (a temporary override, not shipped) took 4.6-4.8 s against 1.1-1.2 s for the hash join in the same phase, about 4x slower. That measurement was used to recalibrate the planner's index-join cost.
 * Mixed OLTP: SQLite's default rollback-journal mode serialises writers and readers on file locks, which probably explains its low number (not investigated); this is not a claim that rdb is generally 15x faster.
