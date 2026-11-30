@@ -71,6 +71,8 @@ pub struct SubPlan {
     pub kind: SubKind,
     /// for `SubKind::Table`: name of the placeholder table whose scans this result replaces
     pub table: String,
+    /// reads columns of the enclosing query: re-run per distinct set of outer values
+    pub corr: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +376,10 @@ pub fn fmt_expr(e: &Expr, schema: &[ColRef]) -> String {
         Expr::Column { name, .. } => name.clone(),
         Expr::Slot(i) => schema.get(*i).map(|c| c.name.clone()).unwrap_or_else(|| format!("#{i}")),
         Expr::Window(w) => fmt_window(w, schema),
+        Expr::SubCorr { lhs, negated, .. } | Expr::CorrRun { lhs, negated, .. } => match lhs {
+            Some(l) => format!("{} {}IN (correlated subquery)", fmt_expr(l, schema), if *negated { "NOT " } else { "" }),
+            None => "(correlated subquery)".to_string(),
+        },
         Expr::Unary(UnOp::Neg, x) => format!("-{}", fmt_expr(x, schema)),
         Expr::Unary(UnOp::Plus, x) => fmt_expr(x, schema),
         Expr::Unary(UnOp::Not, x) => format!("NOT {}", fmt_expr(x, schema)),
@@ -670,6 +676,10 @@ pub struct Planner<'a> {
     /// views already expanded in this statement (a view named twice is computed once)
     views: std::cell::RefCell<std::collections::HashMap<String, Arc<TableDef>>>,
     view_depth: std::cell::Cell<usize>,
+    /// schemas of the enclosing SELECTs while a subquery is being planned (innermost last)
+    outer: std::cell::RefCell<Vec<Vec<ColRef>>>,
+    /// per subquery being planned: the enclosing-query columns it reads (see `OUTER_BASE`)
+    corr: std::cell::RefCell<Vec<Vec<Expr>>>,
 }
 
 struct Resolved {
@@ -681,7 +691,7 @@ struct Resolved {
 
 impl<'a> Planner<'a> {
     pub fn new(cat: &'a Catalog) -> Self {
-        Planner { cat, subs: std::cell::RefCell::new(Vec::new()), hints: std::collections::HashMap::new(), ctes: Default::default(), virt: Default::default(), views: Default::default(), view_depth: Default::default() }
+        Planner { cat, subs: std::cell::RefCell::new(Vec::new()), hints: std::collections::HashMap::new(), ctes: Default::default(), virt: Default::default(), views: Default::default(), view_depth: Default::default(), outer: Default::default(), corr: Default::default() }
     }
 
     pub fn with_hints(mut self, hints: &std::collections::HashMap<String, f64>) -> Self {
@@ -773,7 +783,7 @@ impl<'a> Planner<'a> {
         let name = format!("$d{}", self.subs.borrow().len());
         let columns = names.into_iter().map(|n| Column { name: n, ty: ColType::Integer, not_null: false, default: None, hidden: false }).collect();
         let def = Arc::new(TableDef { name: name.clone(), columns, pk: Vec::new(), root: 0 });
-        self.subs.borrow_mut().push(SubPlan { plan: p.plan, kind: SubKind::Table, table: name.clone() });
+        self.subs.borrow_mut().push(SubPlan { plan: p.plan, kind: SubKind::Table, table: name.clone(), corr: false });
         self.virt.borrow_mut().insert(name, def.clone());
         Ok(def)
     }
@@ -801,10 +811,12 @@ impl<'a> Planner<'a> {
                 };
                 // the body is planned without the caller's CTEs in scope
                 let saved = self.ctes.replace(Vec::new());
+                let saved_outer = self.outer.replace(Vec::new());
                 self.view_depth.set(self.view_depth.get() + 1);
                 let planned = self.plan_select_inner(&select);
                 self.view_depth.set(self.view_depth.get() - 1);
                 *self.ctes.borrow_mut() = saved;
+                *self.outer.borrow_mut() = saved_outer;
                 let def = self.make_virtual(planned?, &v.cols)?;
                 self.views.borrow_mut().insert(key, def.clone());
                 return Ok(def);
@@ -821,14 +833,18 @@ impl<'a> Planner<'a> {
         Ok(())
     }
 
-    fn push_sub(&self, sel: &Select, kind: SubKind) -> Result<usize> {
-        let p = self.plan_select_inner(sel)?;
+    /// Plan a subquery found in an expression. Returns its index and the enclosing-query columns it reads.
+    fn push_sub(&self, sel: &Select, kind: SubKind) -> Result<(usize, Vec<Expr>)> {
+        self.corr.borrow_mut().push(Vec::new());
+        let planned = self.plan_select_inner(sel);
+        let outer = self.corr.borrow_mut().pop().unwrap_or_default();
+        let p = planned?;
         if kind != SubKind::Exists && p.plan.schema.len() != 1 {
             return Err(Error::Sql("a subquery used as a value must return exactly one column".into()));
         }
         let mut v = self.subs.borrow_mut();
-        v.push(SubPlan { plan: p.plan, kind, table: String::new() });
-        Ok(v.len() - 1)
+        v.push(SubPlan { plan: p.plan, kind, table: String::new(), corr: !outer.is_empty() });
+        Ok((v.len() - 1, outer))
     }
 
     /// Replace subquery syntax inside an expression by references into the statement's subquery list.
@@ -836,21 +852,24 @@ impl<'a> Planner<'a> {
         let mut err: Option<Error> = None;
         let out = e.map(&mut |x| match x {
             Expr::Subquery(s) => match self.push_sub(&s, SubKind::Scalar) {
-                Ok(i) => Expr::SubScalar(i),
+                Ok((idx, outer)) if !outer.is_empty() => Expr::SubCorr { idx, outer, lhs: None, negated: false },
+                Ok((i, _)) => Expr::SubScalar(i),
                 Err(e) => {
                     err.get_or_insert(e);
                     Expr::Lit(Value::Null)
                 }
             },
             Expr::Exists(s) => match self.push_sub(&s, SubKind::Exists) {
-                Ok(i) => Expr::SubExists(i),
+                Ok((idx, outer)) if !outer.is_empty() => Expr::SubCorr { idx, outer, lhs: None, negated: false },
+                Ok((i, _)) => Expr::SubExists(i),
                 Err(e) => {
                     err.get_or_insert(e);
                     Expr::Lit(Value::Null)
                 }
             },
             Expr::InSelect { expr, select, negated } => match self.push_sub(&select, SubKind::In) {
-                Ok(idx) => Expr::SubIn { expr, idx, negated },
+                Ok((idx, outer)) if !outer.is_empty() => Expr::SubCorr { idx, outer, lhs: Some(expr), negated },
+                Ok((idx, _)) => Expr::SubIn { expr, idx, negated },
                 Err(e) => {
                     err.get_or_insert(e);
                     Expr::Lit(Value::Null)
@@ -872,6 +891,92 @@ impl<'a> Planner<'a> {
         for j in &mut s.joins {
             self.bind_derived(&mut j.table)?;
         }
+        // names that belong to an enclosing query become parameters of this (correlated) subquery
+        let my_scope = self.scope_of(&s)?;
+        let enclosing = self.outer.borrow().last().cloned();
+        if let Some(outer_scope) = enclosing {
+            self.rewrite_outer(&mut s, &my_scope, &outer_scope);
+        }
+        self.outer.borrow_mut().push(my_scope);
+        let r = self.lower_clauses(s);
+        self.outer.borrow_mut().pop();
+        r
+    }
+
+    /// Lower an expression of a DML statement, whose subqueries may refer to the target table's columns.
+    pub fn lower_expr_scoped(&self, e: &Expr, scope: &[ColRef]) -> Result<Expr> {
+        self.outer.borrow_mut().push(scope.to_vec());
+        let r = self.lower_expr(e);
+        self.outer.borrow_mut().pop();
+        r
+    }
+
+    /// Columns the FROM clause of `sel` provides.
+    fn scope_of(&self, sel: &Select) -> Result<Vec<ColRef>> {
+        let mut v = Vec::new();
+        for t in sel.from.iter().chain(sel.joins.iter().map(|j| &j.table)) {
+            let def = self.table_named(&t.name)?;
+            v.extend(table_schema(&def, t.visible_name()));
+        }
+        Ok(v)
+    }
+
+    fn rewrite_outer(&self, s: &mut Select, mine: &[ColRef], outer: &[ColRef]) {
+        let resolves = |schema: &[ColRef], table: &Option<String>, name: &str| {
+            schema.iter().any(|c| table.as_ref().map_or(true, |t| c.table.eq_ignore_ascii_case(t)) && c.name.eq_ignore_ascii_case(name))
+        };
+        let aliases: Vec<String> = s.items.iter().filter_map(|i| if let SelectItem::Expr(_, Some(a)) = i { Some(a.to_ascii_lowercase()) } else { None }).collect();
+        let rewrite = |e: &Expr| -> Expr {
+            e.map(&mut |x| match x {
+                Expr::Column { table, name } => {
+                    let local = resolves(mine, &table, &name) || (table.is_none() && aliases.contains(&name.to_ascii_lowercase()));
+                    if local || !resolves(outer, &table, &name) {
+                        return Expr::Column { table, name };
+                    }
+                    let col = Expr::Column { table, name };
+                    let mut st = self.corr.borrow_mut();
+                    match st.last_mut() {
+                        Some(top) => {
+                            let k = match top.iter().position(|c| *c == col) {
+                                Some(k) => k,
+                                None => {
+                                    top.push(col);
+                                    top.len() - 1
+                                }
+                            };
+                            Expr::Param(OUTER_BASE + k)
+                        }
+                        None => col,
+                    }
+                }
+                other => other,
+            })
+        };
+        for it in &mut s.items {
+            if let SelectItem::Expr(e, _) = it {
+                *e = rewrite(e);
+            }
+        }
+        for j in &mut s.joins {
+            if let Some(e) = &mut j.on {
+                *e = rewrite(e);
+            }
+        }
+        if let Some(f) = &mut s.filter {
+            *f = rewrite(f);
+        }
+        if let Some(h) = &mut s.having {
+            *h = rewrite(h);
+        }
+        for g in &mut s.group_by {
+            *g = rewrite(g);
+        }
+        for (e, _) in &mut s.order_by {
+            *e = rewrite(e);
+        }
+    }
+
+    fn lower_clauses(&self, mut s: Select) -> Result<Select> {
         for it in &mut s.items {
             if let SelectItem::Expr(e, _) = it {
                 *e = self.lower_expr(e)?;

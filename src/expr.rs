@@ -104,6 +104,22 @@ pub fn eval(e: &Expr, row: &[Value], params: &[Value]) -> Result<Value> {
         Expr::Slot(i) => row.get(*i).cloned().ok_or_else(|| Error::Invalid(format!("slot {i} out of range")))?,
         Expr::Column { name, .. } => return Err(Error::Sql(format!("unbound column {name}"))),
         Expr::Window(_) => return Err(Error::Sql("misuse of window function: allowed only in the SELECT list and ORDER BY".into())),
+        Expr::SubCorr { .. } => return Err(Error::Invalid("correlated subquery was not bound to a runner".into())),
+        Expr::CorrRun { run, outer, lhs, negated, .. } => {
+            let mut vals = Vec::with_capacity(outer.len());
+            for o in outer {
+                vals.push(eval(o, row, params)?);
+            }
+            match (run.0)(&vals)? {
+                CorrResult::Scalar(v) => v,
+                CorrResult::Exists(b) => Value::Int(b as i64),
+                CorrResult::List(list) => {
+                    let lhs = lhs.as_ref().ok_or_else(|| Error::Invalid("correlated IN without a left side".into()))?;
+                    let e = Expr::InList { expr: lhs.clone(), list: list.into_iter().map(Expr::Lit).collect(), negated: *negated };
+                    eval(&e, row, params)?
+                }
+            }
+        }
         Expr::Unary(op, x) => {
             let v = eval(x, row, params)?;
             match op {

@@ -31,8 +31,9 @@ fn subquery_errors_are_clear() {
     setup(&mut c);
     assert!(err(&mut c, "SELECT id FROM a WHERE x IN (SELECT id, x FROM b)").contains("exactly one column"));
     assert!(err(&mut c, "SELECT (SELECT id, x FROM b)").contains("exactly one column"));
-    // correlated subqueries are not supported: the outer column is simply not visible
-    assert!(err(&mut c, "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.x = a.x)").contains("no such column"));
+    // correlated subqueries work (see sql_p8); a column that exists in no enclosing query is still an error
+    assert_eq!(q(&mut c, "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.x = a.x) ORDER BY id"), vec!["2", "3"]);
+    assert!(err(&mut c, "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.x = a.nosuch)").contains("no such column"));
     assert!(err(&mut c, "SELECT id FROM a UNION SELECT id, x FROM b").contains("same number of result columns"));
     assert!(err(&mut c, "SELECT id FROM a UNION SELECT id FROM b ORDER BY x + 1").contains("compound"));
     assert!(err(&mut c, "SELECT id FROM a WHERE x = (SELECT * FROM nosuch)").contains("no such table"));

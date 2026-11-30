@@ -91,3 +91,47 @@ fn window_functions_over_groups_need_a_subquery() {
     assert!(p.contains("WINDOW [row_number]"), "{p}");
     cleanup(&path);
 }
+
+#[test]
+fn added_columns_survive_reopen_vacuum_and_integrity_check() {
+    let (db, mut c, path) = open("p8_alter");
+    setup(&mut c);
+    exec(&mut c, "ALTER TABLE a ADD COLUMN tag TEXT DEFAULT 'old'");
+    exec(&mut c, "INSERT INTO a VALUES (5, 50, 'new')");
+    exec(&mut c, "UPDATE a SET tag = 'upd' WHERE id = 2");
+    assert_eq!(q(&mut c, "SELECT id, tag FROM a ORDER BY id"), vec!["1|old", "2|upd", "3|old", "4|old", "5|new"]);
+    exec(&mut c, "VACUUM");
+    drop(c);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = Database::open_with(&path, Options { busy_timeout: Duration::from_millis(0), ..Options::default() }).unwrap();
+    let mut c = db.connect();
+    assert_eq!(q(&mut c, "SELECT id, tag FROM a ORDER BY id"), vec!["1|old", "2|upd", "3|old", "4|old", "5|new"]);
+    assert!(db.verify().unwrap().is_empty());
+    cleanup(&path);
+}
+
+#[test]
+fn correlated_subqueries_prepared_explained_and_limited() {
+    let (_db, mut c, path) = open("p8_corr");
+    setup(&mut c);
+    exec(&mut c, "CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER)");
+    exec(&mut c, "INSERT INTO b VALUES (1, 20), (2, 20), (3, 30)");
+    let p = c.prepare("SELECT id FROM a WHERE (SELECT COUNT(*) FROM b WHERE b.x = a.x AND b.id >= ?) > 0 ORDER BY id").unwrap();
+    assert_eq!(p.nparams, 1);
+    assert_eq!(c.run(&p, &[int(1)]).unwrap().render_rows(), vec!["2", "3"]);
+    assert_eq!(c.run(&p, &[int(3)]).unwrap().render_rows(), Vec::<String>::new());
+    let e = q(&mut c, "EXPLAIN SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.x = a.x)").join("\n");
+    assert!(e.contains("correlated"), "{e}");
+    // an index on the inner column is used for every outer row
+    exec(&mut c, "CREATE INDEX b_x ON b (x)");
+    let e = q(&mut c, "EXPLAIN SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.x = a.x)").join("\n");
+    assert!(e.contains("USING INDEX b_x"), "{e}");
+    // only the immediately enclosing query can be referenced
+    let m = err(&mut c, "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE EXISTS (SELECT 1 FROM b b2 WHERE b2.x = a.x))");
+    assert!(m.contains("no such column"), "{m}");
+    // data changes are seen on the next run
+    exec(&mut c, "INSERT INTO b VALUES (9, 10)");
+    assert_eq!(c.run(&p, &[int(1)]).unwrap().render_rows(), vec!["1", "2", "3"]);
+    cleanup(&path);
+}

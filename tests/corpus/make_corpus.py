@@ -607,6 +607,55 @@ def stage_p6():
         "SELECT id, sum(row_number() OVER (ORDER BY id)) OVER () FROM jw",
         "SELECT id, ntile(0) OVER (ORDER BY id) FROM jw",
     ]
+    # correlated subqueries
+    cr = random.Random(88)
+    q.append("CREATE TABLE ca (id INTEGER PRIMARY KEY, g INTEGER, v INTEGER)")
+    q.append("CREATE TABLE cb (id INTEGER PRIMARY KEY, g INTEGER, w INTEGER)")
+    q.append("CREATE INDEX cb_g ON cb (g)")
+    for i in range(1, 25):
+        q.append("INSERT INTO ca VALUES (%d, %s, %s)" % (i, lit(cr.choice([None, 1, 2, 3, 4, 5])), lit(cr.choice([None] + list(range(0, 12))))))
+    for i in range(1, 30):
+        q.append("INSERT INTO cb VALUES (%d, %s, %s)" % (i, lit(cr.choice([None, 1, 2, 3, 6, 7])), lit(cr.choice([None] + list(range(0, 12))))))
+    q += [
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE NOT EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g AND cb.w > ca.v) ORDER BY id",
+        "SELECT id, (SELECT MAX(w) FROM cb WHERE cb.g = ca.g) FROM ca ORDER BY id",
+        "SELECT id, (SELECT COUNT(*) FROM cb WHERE cb.g = ca.g) FROM ca ORDER BY id",
+        "SELECT id, (SELECT SUM(w) FROM cb WHERE cb.g = ca.g AND cb.w < ca.v) FROM ca ORDER BY id",
+        "SELECT id FROM ca WHERE v > (SELECT AVG(w) FROM cb WHERE cb.g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE v IN (SELECT w FROM cb WHERE cb.g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE v NOT IN (SELECT w FROM cb WHERE cb.g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE v NOT IN (SELECT w FROM cb WHERE cb.g = ca.g AND w IS NOT NULL) ORDER BY id",
+        "SELECT id FROM ca AS o WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = o.g AND cb.id < o.id) ORDER BY id",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g + 1) ORDER BY id",
+        "SELECT id FROM ca ORDER BY (SELECT COUNT(*) FROM cb WHERE cb.g = ca.g), id",
+        "SELECT g, (SELECT MAX(w) FROM cb WHERE cb.g = ca.g) FROM ca GROUP BY g ORDER BY g",
+        "SELECT g, COUNT(*), (SELECT COUNT(*) FROM cb WHERE cb.g = ca.g) FROM ca GROUP BY g ORDER BY g",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g AND cb.w IN (SELECT v FROM ca WHERE v > 5)) ORDER BY id",
+        "SELECT id FROM ca a1 WHERE v = (SELECT MAX(v) FROM ca a2 WHERE a2.g = a1.g) ORDER BY id",
+        "SELECT id, (SELECT w FROM cb WHERE cb.g = ca.g ORDER BY w DESC, id LIMIT 1) FROM ca ORDER BY id",
+        "SELECT id, (SELECT id FROM cb WHERE cb.g = ca.g ORDER BY id LIMIT 1) FROM ca ORDER BY id",
+        "WITH t AS (SELECT g, MAX(w) AS m FROM cb GROUP BY g) SELECT id FROM ca WHERE v < (SELECT m FROM t WHERE t.g = ca.g) ORDER BY id",
+        "SELECT id, EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g) FROM ca ORDER BY id",
+        "SELECT COUNT(*) FROM ca WHERE (SELECT COUNT(*) FROM cb WHERE cb.g = ca.g) >= 3",
+        "SELECT ca.id, x.c FROM ca JOIN (SELECT g, COUNT(*) AS c FROM cb GROUP BY g) x ON x.g = ca.g WHERE x.c > (SELECT COUNT(*) FROM ca c2 WHERE c2.g = ca.g) ORDER BY ca.id",
+        "SELECT id FROM ca WHERE (SELECT COUNT(*) FROM cb WHERE cb.g = ca.g AND cb.w = ca.v) > 0 ORDER BY id",
+        "SELECT id FROM ca WHERE g IN (SELECT g FROM cb WHERE cb.w > ca.v) ORDER BY id",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb, ca c3 WHERE cb.g = ca.g AND c3.id = cb.id) ORDER BY id",
+        "UPDATE ca SET v = v + 100 WHERE EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g AND cb.w > 8)",
+        "SELECT id, v FROM ca WHERE id < 8 ORDER BY id",
+        "UPDATE ca SET v = (SELECT MAX(w) FROM cb WHERE cb.g = ca.g) WHERE id < 6",
+        "SELECT id, v FROM ca WHERE id < 8 ORDER BY id",
+        "DELETE FROM ca WHERE NOT EXISTS (SELECT 1 FROM cb WHERE cb.g = ca.g)",
+        "SELECT COUNT(*) FROM ca",
+        "DELETE FROM ca WHERE id IN (SELECT id FROM cb WHERE cb.g = ca.g AND cb.w > 9)",
+        "SELECT COUNT(*) FROM ca",
+        "INSERT INTO cb SELECT id + 100, g, (SELECT COUNT(*) FROM ca WHERE ca.g = cb.g) FROM cb WHERE id < 5",
+        "SELECT id, g, w FROM cb WHERE id > 100 ORDER BY id",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE g = ca.g) ORDER BY id",
+        "SELECT id FROM ca WHERE EXISTS (SELECT 1 FROM cb WHERE cb.nosuch = ca.g)",
+    ]
     s += q
     record("p6_advanced", s)
 

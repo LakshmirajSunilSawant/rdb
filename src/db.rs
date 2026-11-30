@@ -432,7 +432,11 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
             Compiled::Query { plan, subs, .. } => {
                 let mut lines = Vec::new();
                 for (i, s) in subs.iter().enumerate() {
-                    lines.push(format!("SUBQUERY #{i} ({:?}, evaluated once)", s.kind));
+                    if s.corr {
+                        lines.push(format!("SUBQUERY #{i} ({:?}, correlated: re-run for each distinct outer value)", s.kind));
+                    } else {
+                        lines.push(format!("SUBQUERY #{i} ({:?}, evaluated once)", s.kind));
+                    }
                     explain(&s.plan, 1, &mut lines);
                 }
                 explain(&plan, 0, &mut lines);
@@ -497,7 +501,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
             let t = cat.table(table)?;
             let schema = table_schema(&t, &t.name);
             let w = match filter {
-                Some(f) => Some(bind(&planner.lower_expr(f)?, &schema)?),
+                Some(f) => Some(bind(&planner.lower_expr_scoped(f, &schema)?, &schema)?),
                 None => None,
             };
             let mut bs = Vec::new();
@@ -506,7 +510,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
                 if t.columns[i].hidden {
                     return Err(Error::Sql(format!("cannot update hidden column {c}")));
                 }
-                bs.push((i, bind(&planner.lower_expr(e)?, &schema)?));
+                bs.push((i, bind(&planner.lower_expr_scoped(e, &schema)?, &schema)?));
             }
             let scan = planner.plan_scan(&t, &t.name, w);
             let subs = planner.subs.take();
@@ -517,7 +521,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
             let t = cat.table(table)?;
             let schema = table_schema(&t, &t.name);
             let w = match filter {
-                Some(f) => Some(bind(&planner.lower_expr(f)?, &schema)?),
+                Some(f) => Some(bind(&planner.lower_expr_scoped(f, &schema)?, &schema)?),
                 None => None,
             };
             let scan = planner.plan_scan(&t, &t.name, w);
@@ -678,7 +682,7 @@ impl Connection {
                 let (ctx, auto) = self.read_ctx();
                 let r = {
                     let cx = Cx { pager: &self.sh.pager, params, tx: ctx };
-                    run_with_subs(plan, subs, &cx)
+                    run_with_subs(&self.sh, plan, subs, &cx)
                 };
                 if auto {
                     self.sh.unregister_snap(ctx.snap);
@@ -814,7 +818,7 @@ impl Connection {
         let cx = Cx { pager: &sh.pager, params, tx: ctx };
         match c {
             Compiled::Insert { table, indexes, targets, rows, source, subs, conflict } => {
-                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(subs, &cx)? };
+                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(&sh, subs, &cx)? };
                 let mut value_rows: Vec<Vec<Value>> = Vec::new();
                 if let Some(src) = source {
                     let mut p = src.clone();
@@ -870,7 +874,7 @@ impl Connection {
                 Ok(QueryResult { affected: n, ..Default::default() })
             }
             Compiled::Update { table, indexes, scan, sets, subs } => {
-                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(subs, &cx)? };
+                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(&sh, subs, &cx)? };
                 let sets: Vec<(usize, Expr)> = if subs.is_empty() { sets.clone() } else { sets.iter().map(|(i, e)| (*i, subst(e, &vals))).collect() };
                 let targets = run_with_vals(scan, subs, &vals, &cx)?;
                 let mut n = 0;
@@ -889,7 +893,7 @@ impl Connection {
                 Ok(QueryResult { affected: n, ..Default::default() })
             }
             Compiled::Delete { table, scan, subs } => {
-                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(subs, &cx)? };
+                let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(&sh, subs, &cx)? };
                 let targets = run_with_vals(scan, subs, &vals, &cx)?;
                 let mut n = 0;
                 for old in targets {
@@ -1185,6 +1189,7 @@ fn compile_for_run(sh: &Shared, s: &Stmt) -> Result<Compiled> {
 
 /// The value of one lowered subquery for the current statement run.
 enum SubVal {
+    Corr(RunHandle, CorrKind),
     Scalar(Value),
     Exists(bool),
     List(Vec<Value>),
@@ -1203,13 +1208,60 @@ fn table_rows(subs: &[SubPlan], vals: &[SubVal]) -> std::collections::HashMap<St
 }
 
 /// Run every subquery of a statement once (inner ones first) and keep the results.
-fn resolve_subs(subs: &[SubPlan], cx: &Cx) -> Result<Vec<SubVal>> {
+/// Runs a correlated subquery for each distinct set of outer values (results are remembered).
+fn make_runner(sh: &Arc<Shared>, plan: Plan, kind: SubKind, params: &[Value], tx: crate::table::TxCtx) -> (RunHandle, CorrKind) {
+    let sh = sh.clone();
+    let params: Vec<Value> = params.to_vec();
+    let memo: Mutex<std::collections::HashMap<Vec<u8>, CorrResult>> = Mutex::new(Default::default());
+    let ck = match kind {
+        SubKind::Exists => CorrKind::Exists,
+        SubKind::In => CorrKind::In,
+        _ => CorrKind::Scalar,
+    };
+    let run = move |outer: &[Value]| -> Result<CorrResult> {
+        let mut key = Vec::new();
+        for v in outer {
+            encode_key_value_norm(&mut key, v);
+        }
+        if let Some(r) = memo.lock().unwrap().get(&key) {
+            return Ok(r.clone());
+        }
+        let mut p = plan.clone();
+        map_plan_exprs(&mut p, &mut |e| {
+            e.map(&mut |x| match x {
+                Expr::Param(i) if i >= OUTER_BASE => Expr::Lit(outer.get(i - OUTER_BASE).cloned().unwrap_or(Value::Null)),
+                other => other,
+            })
+        });
+        let cx = Cx { pager: &sh.pager, params: &params, tx };
+        let rows = exec::run(&p, &cx)?;
+        let r = match kind {
+            SubKind::Exists => CorrResult::Exists(!rows.is_empty()),
+            SubKind::In => CorrResult::List(rows.into_iter().map(|mut r| r.swap_remove(0)).collect()),
+            _ => CorrResult::Scalar(rows.into_iter().next().map(|mut r| r.swap_remove(0)).unwrap_or(Value::Null)),
+        };
+        let mut m = memo.lock().unwrap();
+        if m.len() > 100_000 {
+            m.clear();
+        }
+        m.insert(key, r.clone());
+        Ok(r)
+    };
+    (RunHandle(Arc::new(run)), ck)
+}
+
+fn resolve_subs(sh: &Arc<Shared>, subs: &[SubPlan], cx: &Cx) -> Result<Vec<SubVal>> {
     let mut vals: Vec<SubVal> = Vec::new();
     for s in subs {
         let mut p = s.plan.clone();
         if !vals.is_empty() {
             map_plan_exprs(&mut p, &mut |e| subst(e, &vals));
             inline_tables(&mut p, &table_rows(subs, &vals));
+        }
+        if s.corr {
+            let (run, ck) = make_runner(sh, p, s.kind, cx.params, cx.tx);
+            vals.push(SubVal::Corr(run, ck));
+            continue;
         }
         let rows = exec::run(&p, cx)?;
         vals.push(match s.kind {
@@ -1230,6 +1282,10 @@ fn subst(e: &Expr, vals: &[SubVal]) -> Expr {
             _ => Value::Null,
         }),
         Expr::SubExists(i) => Expr::Lit(Value::Int(matches!(vals.get(i), Some(SubVal::Exists(true))) as i64)),
+        Expr::SubCorr { idx, outer, lhs, negated } => match vals.get(idx) {
+            Some(SubVal::Corr(run, kind)) => Expr::CorrRun { run: run.clone(), kind: *kind, outer, lhs, negated },
+            _ => Expr::Lit(Value::Null),
+        },
         Expr::SubIn { expr, idx, negated } => {
             let list = match vals.get(idx) {
                 Some(SubVal::List(l)) => l.iter().cloned().map(Expr::Lit).collect(),
@@ -1251,11 +1307,11 @@ fn run_with_vals(plan: &Plan, subs: &[SubPlan], vals: &[SubVal], cx: &Cx) -> Res
     exec::run(&p, cx)
 }
 
-fn run_with_subs(plan: &Plan, subs: &[SubPlan], cx: &Cx) -> Result<Vec<Vec<Value>>> {
+fn run_with_subs(sh: &Arc<Shared>, plan: &Plan, subs: &[SubPlan], cx: &Cx) -> Result<Vec<Vec<Value>>> {
     if subs.is_empty() {
         return exec::run(plan, cx);
     }
-    let vals = resolve_subs(subs, cx)?;
+    let vals = resolve_subs(sh, subs, cx)?;
     run_with_vals(plan, subs, &vals, cx)
 }
 

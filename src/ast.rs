@@ -2,6 +2,41 @@
 
 use crate::error::Result;
 use crate::value::{ColType, Value};
+use std::sync::Arc;
+
+/// Parameter indexes from here up stand for columns of the enclosing query in a correlated subquery.
+pub const OUTER_BASE: usize = 1_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorrKind {
+    Scalar,
+    Exists,
+    In,
+}
+
+/// Result of running a correlated subquery for one set of outer values.
+#[derive(Clone, Debug)]
+pub enum CorrResult {
+    Scalar(Value),
+    Exists(bool),
+    List(Vec<Value>),
+}
+
+/// Runs a correlated subquery for the given outer column values (installed at run time).
+#[derive(Clone)]
+pub struct RunHandle(pub Arc<dyn Fn(&[Value]) -> Result<CorrResult> + Send + Sync>);
+
+impl std::fmt::Debug for RunHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<correlated subquery>")
+    }
+}
+
+impl PartialEq for RunHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ColDef {
@@ -189,6 +224,10 @@ pub enum Expr {
     SubScalar(usize),
     SubExists(usize),
     SubIn { expr: Box<Expr>, idx: usize, negated: bool },
+    /// correlated subquery: `outer` are the enclosing-query expressions it reads; `lhs` is the left side of `IN`
+    SubCorr { idx: usize, outer: Vec<Expr>, lhs: Option<Box<Expr>>, negated: bool },
+    /// a correlated subquery bound to its runner for this execution
+    CorrRun { run: RunHandle, kind: CorrKind, outer: Vec<Expr>, lhs: Option<Box<Expr>>, negated: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -267,6 +306,14 @@ impl Expr {
                 }
             }
             Expr::Cast { expr, .. } => expr.walk(f),
+            Expr::SubCorr { outer, lhs, .. } | Expr::CorrRun { outer, lhs, .. } => {
+                for o in outer {
+                    o.walk(f);
+                }
+                if let Some(l) = lhs {
+                    l.walk(f);
+                }
+            }
             Expr::InSelect { expr, .. } | Expr::SubIn { expr, .. } => expr.walk(f),
             Expr::Lit(_) | Expr::Param(_) | Expr::Column { .. } | Expr::Slot(_) | Expr::Subquery(_) | Expr::Exists(_) | Expr::SubScalar(_) | Expr::SubExists(_) => {}
         }
@@ -309,6 +356,8 @@ impl Expr {
             Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(expr.map(f)), ty: *ty },
             Expr::InSelect { expr, select, negated } => Expr::InSelect { expr: Box::new(expr.map(f)), select: select.clone(), negated: *negated },
             Expr::SubIn { expr, idx, negated } => Expr::SubIn { expr: Box::new(expr.map(f)), idx: *idx, negated: *negated },
+            Expr::SubCorr { idx, outer, lhs, negated } => Expr::SubCorr { idx: *idx, outer: outer.iter().map(|x| x.map(f)).collect(), lhs: lhs.as_ref().map(|l| Box::new(l.map(f))), negated: *negated },
+            Expr::CorrRun { run, kind, outer, lhs, negated } => Expr::CorrRun { run: run.clone(), kind: *kind, outer: outer.iter().map(|x| x.map(f)).collect(), lhs: lhs.as_ref().map(|l| Box::new(l.map(f))), negated: *negated },
             other => other.clone(),
         };
         f(rebuilt)
@@ -366,6 +415,17 @@ impl Expr {
             Expr::Cast { expr, ty } => Expr::Cast { expr: Box::new(f(expr)?), ty: *ty },
             Expr::InSelect { expr, select, negated } => Expr::InSelect { expr: Box::new(f(expr)?), select: select.clone(), negated: *negated },
             Expr::SubIn { expr, idx, negated } => Expr::SubIn { expr: Box::new(f(expr)?), idx: *idx, negated: *negated },
+            Expr::SubCorr { idx, outer, lhs, negated } => {
+                let mut o = Vec::new();
+                for x in outer {
+                    o.push(f(x)?);
+                }
+                let l = match lhs {
+                    Some(x) => Some(Box::new(f(x)?)),
+                    None => None,
+                };
+                Expr::SubCorr { idx: *idx, outer: o, lhs: l, negated: *negated }
+            }
             other => other.clone(),
         })
     }
