@@ -649,3 +649,526 @@ END
 Q	DROP VIEW IF EXISTS nothere
 OK	0
 END
+Q	CREATE TABLE d (id INTEGER PRIMARY KEY, u TEXT UNIQUE, n INTEGER NOT NULL DEFAULT 0)
+OK	0
+END
+Q	INSERT INTO d VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)
+OK	3
+END
+Q	INSERT OR REPLACE INTO d VALUES (2, 'z', 20)
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	1|a|1
+R	2|z|20
+R	3|c|3
+OK	0
+END
+Q	INSERT OR REPLACE INTO d VALUES (9, 'a', 90)
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|c|3
+R	9|a|90
+OK	0
+END
+Q	INSERT OR REPLACE INTO d VALUES (3, 'a', 33)
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|a|33
+OK	0
+END
+Q	INSERT OR IGNORE INTO d VALUES (3, 'new', 5), (4, 'a', 6), (5, 'e', 7)
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|a|33
+R	5|e|7
+OK	0
+END
+Q	INSERT OR IGNORE INTO d (id, u, n) VALUES (6, 'f', NULL)
+OK	0
+END
+Q	INSERT OR IGNORE INTO d (id, u) VALUES (6, 'f')
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|a|33
+R	5|e|7
+R	6|f|0
+OK	0
+END
+Q	REPLACE INTO d VALUES (5, 'e2', 70)
+OK	1
+END
+Q	INSERT OR ABORT INTO d VALUES (5, 'x', 1)
+ERR
+END
+Q	INSERT INTO d VALUES (5, 'x', 1)
+ERR
+END
+Q	INSERT INTO d VALUES (50, 'e2', 1)
+ERR
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|a|33
+R	5|e2|70
+R	6|f|0
+OK	0
+END
+Q	INSERT OR REPLACE INTO d VALUES (20, 'q', 1), (20, 'r', 2)
+OK	2
+END
+Q	INSERT OR REPLACE INTO d VALUES (21, 'r', 3)
+OK	1
+END
+Q	SELECT * FROM d ORDER BY id
+R	2|z|20
+R	3|a|33
+R	5|e2|70
+R	6|f|0
+R	21|r|3
+OK	0
+END
+Q	INSERT OR REPLACE INTO d SELECT id + 100, u || 'x', n FROM d
+OK	5
+END
+Q	SELECT COUNT(*) FROM d
+R	10
+OK	0
+END
+Q	INSERT OR IGNORE INTO d SELECT id, u, n FROM d
+OK	0
+END
+Q	SELECT COUNT(*) FROM d
+R	10
+OK	0
+END
+Q	INSERT OR REPLACE INTO d SELECT id, 'same', n FROM d WHERE id < 3
+OK	1
+END
+Q	SELECT * FROM d WHERE id < 5 OR u = 'same' ORDER BY id
+R	2|same|20
+R	3|a|33
+OK	0
+END
+Q	SELECT COUNT(*) FROM d WHERE u = 'a'
+R	1
+OK	0
+END
+Q	ALTER TABLE a ADD COLUMN w INTEGER DEFAULT 7
+OK	0
+END
+Q	SELECT id, w FROM a WHERE id < 5 ORDER BY id
+R	1|7
+R	2|7
+R	3|7
+R	4|7
+OK	0
+END
+Q	INSERT INTO a VALUES (500, 1, 'new', 99)
+OK	1
+END
+Q	INSERT INTO a (id, x, y) VALUES (501, 2, 'dflt')
+OK	1
+END
+Q	SELECT id, w FROM a WHERE id >= 500 ORDER BY id
+R	500|99
+R	501|7
+OK	0
+END
+Q	SELECT w, COUNT(*) FROM a GROUP BY w ORDER BY w
+R	7|41
+R	99|1
+OK	0
+END
+Q	UPDATE a SET w = w + 1 WHERE id IN (1, 2, 500)
+OK	3
+END
+Q	SELECT id, w FROM a WHERE id IN (1, 2, 3, 500) ORDER BY id
+R	1|8
+R	2|8
+R	3|7
+R	500|100
+OK	0
+END
+Q	CREATE INDEX a_w ON a (w)
+OK	0
+END
+Q	SELECT COUNT(*) FROM a WHERE w = 7
+R	39
+OK	0
+END
+Q	SELECT COUNT(*) FROM a WHERE w = 8
+R	2
+OK	0
+END
+Q	ALTER TABLE a ADD COLUMN note TEXT
+OK	0
+END
+Q	SELECT id, note FROM a WHERE id < 3 ORDER BY id
+R	1|NULL
+R	2|NULL
+OK	0
+END
+Q	SELECT COUNT(*) FROM a WHERE note IS NULL
+R	42
+OK	0
+END
+Q	ALTER TABLE a ADD COLUMN flag INTEGER NOT NULL DEFAULT 0
+OK	0
+END
+Q	SELECT SUM(flag), MIN(flag) FROM a
+R	0|0
+OK	0
+END
+Q	ALTER TABLE a ADD flag2 REAL DEFAULT 1.5
+OK	0
+END
+Q	SELECT id, w, note, flag, flag2 FROM a WHERE id = 3
+R	3|7|NULL|0|1.5
+OK	0
+END
+Q	SELECT * FROM a WHERE id = 500
+R	500|1|new|100|NULL|0|1.5
+OK	0
+END
+Q	ALTER TABLE a ADD COLUMN bad INTEGER NOT NULL
+ERR
+END
+Q	ALTER TABLE a ADD COLUMN bad2 INTEGER UNIQUE
+ERR
+END
+Q	ALTER TABLE a ADD COLUMN bad3 INTEGER PRIMARY KEY
+ERR
+END
+Q	ALTER TABLE a ADD COLUMN w TEXT
+ERR
+END
+Q	ALTER TABLE nosuch ADD COLUMN q INTEGER
+ERR
+END
+Q	ALTER TABLE c ADD COLUMN extra INTEGER DEFAULT 5
+OK	0
+END
+Q	SELECT k, v, extra FROM c ORDER BY k, v LIMIT 5
+R	NULL|0|5
+R	NULL|5|5
+R	0|1|5
+R	0|2|5
+R	0|2|5
+OK	0
+END
+Q	INSERT INTO c VALUES (100, 100, 1)
+OK	1
+END
+Q	INSERT INTO c (k, v) VALUES (101, 101)
+OK	1
+END
+Q	SELECT k, v, extra FROM c WHERE k >= 100 ORDER BY k
+R	100|100|1
+R	101|101|5
+OK	0
+END
+Q	SELECT SUM(extra) FROM c
+R	126
+OK	0
+END
+Q	DELETE FROM a WHERE w = 7
+OK	39
+END
+Q	SELECT COUNT(*), SUM(w) FROM a
+R	3|116
+OK	0
+END
+Q	CREATE VIEW va AS SELECT id, w FROM a WHERE w > 1
+OK	0
+END
+Q	SELECT COUNT(*) FROM va
+R	3
+OK	0
+END
+Q	WITH t AS (SELECT id, note FROM a) SELECT COUNT(*) FROM t WHERE note IS NULL
+R	3
+OK	0
+END
+Q	CREATE TABLE jl (k INTEGER, lv TEXT)
+OK	0
+END
+Q	CREATE TABLE jr (k INTEGER, rv TEXT)
+OK	0
+END
+Q	CREATE TABLE je (k INTEGER, ev TEXT)
+OK	0
+END
+Q	INSERT INTO jl VALUES (1, 'a'), (1, 'a2'), (2, 'b'), (3, 'c'), (NULL, 'n'), (7, 'g')
+OK	6
+END
+Q	INSERT INTO jr VALUES (1, 'x'), (2, 'y'), (2, 'y2'), (4, 'z'), (NULL, 'm'), (8, 'h')
+OK	6
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT OUTER JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	NULL|n|NULL|NULL
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL OUTER JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	NULL|n|NULL|NULL
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT * FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY rv, lv
+R	NULL|NULL|8|h
+R	NULL|NULL|NULL|m
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+R	NULL|NULL|4|z
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k < jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|1|x
+R	1|a|2|y
+R	1|a|2|y2
+R	1|a|4|z
+R	1|a|8|h
+R	1|a2|2|y
+R	1|a2|2|y2
+R	1|a2|4|z
+R	1|a2|8|h
+R	2|b|4|z
+R	2|b|8|h
+R	3|c|4|z
+R	3|c|8|h
+R	7|g|8|h
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k < jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|1|x
+R	NULL|n|NULL|NULL
+R	1|a|2|y
+R	1|a|2|y2
+R	1|a|4|z
+R	1|a|8|h
+R	1|a2|2|y
+R	1|a2|2|y2
+R	1|a2|4|z
+R	1|a2|8|h
+R	2|b|4|z
+R	2|b|8|h
+R	3|c|4|z
+R	3|c|8|h
+R	7|g|8|h
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k AND rv = 'y2' ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|1|x
+R	NULL|NULL|2|y
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	2|b|2|y2
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k = jr.k AND lv <> 'a2' ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	NULL|n|NULL|NULL
+R	1|a|1|x
+R	1|a2|NULL|NULL
+R	2|b|2|y
+R	2|b|2|y2
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k WHERE lv IS NULL ORDER BY 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k = jr.k WHERE rv IS NULL ORDER BY 1, 2
+R	NULL|n|NULL|NULL
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k = jr.k WHERE jl.k IS NULL OR jr.k IS NULL ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	NULL|n|NULL|NULL
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k WHERE jr.k > 1 ORDER BY 1, 2, 3, 4
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	2|b|2|y
+R	2|b|2|y2
+OK	0
+END
+Q	SELECT COUNT(*), COUNT(jl.k), COUNT(jr.k) FROM jl FULL JOIN jr ON jl.k = jr.k
+R	10|6|6
+OK	0
+END
+Q	SELECT COUNT(*), COUNT(jl.k), COUNT(jr.k) FROM jl RIGHT JOIN jr ON jl.k = jr.k
+R	7|4|6
+OK	0
+END
+Q	SELECT jr.k, COUNT(lv) FROM jl RIGHT JOIN jr ON jl.k = jr.k GROUP BY jr.k ORDER BY jr.k
+R	NULL|0
+R	1|2
+R	2|2
+R	4|0
+R	8|0
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv, ev FROM jl RIGHT JOIN jr ON jl.k = jr.k LEFT JOIN je ON je.k = jr.k ORDER BY 1, 2, 3, 4
+R	NULL|NULL|NULL|m|NULL
+R	NULL|NULL|4|z|NULL
+R	NULL|NULL|8|h|NULL
+R	1|a|1|x|NULL
+R	1|a2|1|x|NULL
+R	2|b|2|y|NULL
+R	2|b|2|y2|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv, je.k FROM jl LEFT JOIN jr ON jl.k = jr.k RIGHT JOIN je ON je.k = jr.k ORDER BY 1, 2, 3, 4
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl FULL JOIN jr ON jl.k = jr.k JOIN jl AS j2 ON j2.k = jl.k ORDER BY 1, 2, 3, 4
+ERR
+END
+Q	SELECT jl.k, lv, jr.k, rv, ev FROM jl JOIN jr ON jl.k = jr.k FULL JOIN je ON je.k = jr.k ORDER BY 1, 2, 3, 4, 5
+R	1|a|1|x|NULL
+R	1|a2|1|x|NULL
+R	2|b|2|y|NULL
+R	2|b|2|y2|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, ev FROM jl RIGHT JOIN je ON jl.k = je.k ORDER BY 1, 2
+OK	0
+END
+Q	SELECT jl.k, lv, ev FROM je RIGHT JOIN jl ON jl.k = je.k ORDER BY 1, 2
+R	NULL|n|NULL
+R	1|a|NULL
+R	1|a2|NULL
+R	2|b|NULL
+R	3|c|NULL
+R	7|g|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, ev FROM jl FULL JOIN je ON jl.k = je.k ORDER BY 1, 2
+R	NULL|n|NULL
+R	1|a|NULL
+R	1|a2|NULL
+R	2|b|NULL
+R	3|c|NULL
+R	7|g|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, ev FROM je FULL JOIN jl ON jl.k = je.k ORDER BY 1, 2
+R	NULL|n|NULL
+R	1|a|NULL
+R	1|a2|NULL
+R	2|b|NULL
+R	3|c|NULL
+R	7|g|NULL
+OK	0
+END
+Q	SELECT x.k, y.k FROM jl x FULL JOIN jl y ON x.k = y.k + 1 ORDER BY 1, 2
+R	NULL|NULL
+R	NULL|NULL
+R	NULL|3
+R	NULL|7
+R	1|NULL
+R	1|NULL
+R	2|1
+R	2|1
+R	3|2
+R	7|NULL
+OK	0
+END
+Q	WITH t AS (SELECT k, rv FROM jr WHERE k < 3) SELECT jl.k, lv, t.k, rv FROM jl FULL JOIN t ON jl.k = t.k ORDER BY 1, 2, 3, 4
+R	NULL|n|NULL|NULL
+R	1|a|1|x
+R	1|a2|1|x
+R	2|b|2|y
+R	2|b|2|y2
+R	3|c|NULL|NULL
+R	7|g|NULL|NULL
+OK	0
+END
+Q	SELECT jl.k, lv, s.m FROM jl RIGHT JOIN (SELECT k, MAX(rv) AS m FROM jr GROUP BY k) s ON jl.k = s.k ORDER BY 1, 2, 3
+R	NULL|NULL|h
+R	NULL|NULL|m
+R	NULL|NULL|z
+R	1|a|x
+R	1|a2|x
+R	2|b|y2
+OK	0
+END
+Q	SELECT jl.k, lv, jr.k, rv FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY 1, 2, 3, 4 LIMIT 4
+R	NULL|NULL|NULL|m
+R	NULL|NULL|4|z
+R	NULL|NULL|8|h
+R	1|a|1|x
+OK	0
+END
+Q	SELECT DISTINCT jr.k FROM jl RIGHT JOIN jr ON jl.k = jr.k ORDER BY 1
+R	NULL
+R	1
+R	2
+R	4
+R	8
+OK	0
+END

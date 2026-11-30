@@ -51,11 +51,19 @@ pub struct RowVersion {
     pub row: Vec<Value>,
 }
 
-fn decode_version(key: &[u8], val: &[u8], ncols: usize) -> Result<RowVersion> {
+/// Value of column `i` in a stored row that predates it (see ALTER TABLE ADD COLUMN): its DEFAULT.
+fn default_of(t: &TableDef, i: usize) -> Value {
+    t.columns[i].default.clone().unwrap_or(Value::Null)
+}
+
+fn decode_version(key: &[u8], val: &[u8], t: &TableDef) -> Result<RowVersion> {
     let (_, xmin) = split_key(key);
     let flags = *val.first().ok_or_else(|| Error::Corruption("empty row value".into()))?;
     let tombstone = flags & FLAG_TOMBSTONE != 0;
-    let row = if tombstone { Vec::new() } else { decode_row(&val[1..], ncols)? };
+    let mut row = Vec::new();
+    if !tombstone {
+        decode_row_with(&val[1..], t.columns.len(), None, &mut row, &|i| default_of(t, i))?;
+    }
     Ok(RowVersion { xmin, tombstone, row })
 }
 
@@ -77,9 +85,8 @@ pub fn latest(pager: &mut Pager, t: &TableDef, pk: &[u8]) -> Result<Option<RowVe
     let mut end = pk.to_vec();
     end.extend_from_slice(&[0xFF; SUFFIX]);
     let mut found: Option<RowVersion> = None;
-    let ncols = t.columns.len();
     tree.range_visit(pager, Bound::Included(pk), Bound::Included(&end), 1, &mut |k, v| {
-        found = Some(decode_version(k, v, ncols)?);
+        found = Some(decode_version(k, v, t)?);
         Ok(())
     })?;
     Ok(found)
@@ -105,7 +112,13 @@ pub fn visible_row_masked(pager: &mut Pager, t: &TableDef, pk: &[u8], ctx: &TxCt
             }
             let (_, xmin) = split_key(k);
             if ctx.sees(xmin) {
-                result = Some(if v.first().is_some_and(|f| f & FLAG_TOMBSTONE != 0) { None } else { Some(decode_row_masked(&v[1..], ncols, needed)?) });
+                result = Some(if v.first().is_some_and(|f| f & FLAG_TOMBSTONE != 0) {
+                    None
+                } else {
+                    let mut row = Vec::with_capacity(ncols);
+                    decode_row_with(&v[1..], ncols, needed, &mut row, &|i| default_of(t, i))?;
+                    Some(row)
+                });
             } else {
                 last.clear();
                 last.extend_from_slice(k);
@@ -157,8 +170,19 @@ fn index_put(pager: &mut Pager, idx: &IndexDef, row: &[Value], pk: &[u8]) -> Res
 }
 
 fn check_unique(pager: &mut Pager, t: &TableDef, idx: &IndexDef, row: &[Value], pk: &[u8], ctx: &TxCtx) -> Result<()> {
+    match unique_conflict(pager, t, idx, row, pk, ctx)? {
+        None => Ok(()),
+        Some(_) => {
+            let cols: Vec<&str> = idx.columns.iter().map(|&c| t.columns[c].name.as_str()).collect();
+            Err(Error::Constraint(format!("UNIQUE constraint failed: {}.{}", t.name, cols.join(", "))))
+        }
+    }
+}
+
+/// The primary key of a live row (other than `pk`) that already holds this row's unique-index key.
+fn unique_conflict(pager: &mut Pager, t: &TableDef, idx: &IndexDef, row: &[Value], pk: &[u8], ctx: &TxCtx) -> Result<Option<Vec<u8>>> {
     if !idx.unique || idx.columns.iter().any(|&c| row[c].is_null()) {
-        return Ok(());
+        return Ok(None);
     }
     let mut prefix = Vec::new();
     for &c in &idx.columns {
@@ -185,11 +209,32 @@ fn check_unique(pager: &mut Pager, t: &TableDef, idx: &IndexDef, row: &[Value], 
             if ver.xmin > ctx.snap && ctx.txid != Some(ver.xmin) {
                 return Err(conflict(t));
             }
-            let cols: Vec<&str> = idx.columns.iter().map(|&c| t.columns[c].name.as_str()).collect();
-            return Err(Error::Constraint(format!("UNIQUE constraint failed: {}.{}", t.name, cols.join(", "))));
+            return Ok(Some(other_pk));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Primary keys of the live rows that `row` collides with (same primary key, or same unique-index key).
+pub fn conflicting_rows(pager: &mut Pager, t: &TableDef, idxs: &[Arc<IndexDef>], row: &[Value], ctx: &TxCtx) -> Result<Vec<Vec<u8>>> {
+    let pk = t.pk_key(row);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    if let Some(cur) = latest(pager, t, &pk)? {
+        if cur.xmin > ctx.snap && ctx.txid != Some(cur.xmin) {
+            return Err(conflict(t));
+        }
+        if !cur.tombstone {
+            out.push(pk.clone());
+        }
+    }
+    for idx in idxs {
+        if let Some(other) = unique_conflict(pager, t, idx, row, &pk, ctx)? {
+            if !out.contains(&other) {
+                out.push(other);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Insert a fully validated row (types coerced, NOT NULL checked, defaults applied).
@@ -354,7 +399,7 @@ pub fn vacuum_table(pager: &crate::sync::Mu<Pager>, t: &TableDef, idxs: &[Arc<In
                 let versions = tree.range(&mut p, Bound::Included(pk), Bound::Included(&end), usize::MAX)?;
                 let mut live = false;
                 for (vk, vv) in versions {
-                    let ver = decode_version(&vk, &vv, t.columns.len())?;
+                    let ver = decode_version(&vk, &vv, &t)?;
                     if !ver.tombstone && idx.entry_key(&ver.row, pk) == *ekey {
                         live = true;
                         break;
@@ -435,6 +480,7 @@ impl TableCursor {
         let mut last: Vec<u8> = Vec::new();
         let (group, has_group, resolved, buf) = (&mut self.group, &mut self.has_group, &mut self.resolved, &mut self.buf);
         let flat = &mut self.flat;
+        let table = self.table.clone();
         if !want_pk {
             flat.clear();
             self.flat_pos = 0;
@@ -459,9 +505,11 @@ impl TableCursor {
             }
             let mask = needed.as_deref().map(|x| x.as_slice());
             if want_pk {
-                buf.push_back((pk.to_vec(), decode_row_masked(&v[1..], ncols, mask)?));
+                let mut row = Vec::with_capacity(ncols);
+                decode_row_with(&v[1..], ncols, mask, &mut row, &|i| default_of(&table, i))?;
+                buf.push_back((pk.to_vec(), row));
             } else {
-                decode_row_masked_into(&v[1..], ncols, mask, flat)?;
+                decode_row_with(&v[1..], ncols, mask, flat, &|i| default_of(&table, i))?;
             }
             Ok(())
         })?;

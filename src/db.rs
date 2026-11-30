@@ -388,7 +388,7 @@ impl Shared {
 pub enum Compiled {
     Query { plan: Plan, names: Vec<String>, subs: Vec<SubPlan> },
     Explain(Vec<String>),
-    Insert { table: Arc<TableDef>, indexes: Vec<Arc<IndexDef>>, targets: Vec<usize>, rows: Vec<Vec<Expr>>, source: Option<Plan>, subs: Vec<SubPlan> },
+    Insert { table: Arc<TableDef>, indexes: Vec<Arc<IndexDef>>, targets: Vec<usize>, rows: Vec<Vec<Expr>>, source: Option<Plan>, subs: Vec<SubPlan>, conflict: Conflict },
     Update { table: Arc<TableDef>, indexes: Vec<Arc<IndexDef>>, scan: Plan, sets: Vec<(usize, Expr)>, subs: Vec<SubPlan> },
     Delete { table: Arc<TableDef>, scan: Plan, subs: Vec<SubPlan> },
     Ddl(Stmt),
@@ -451,7 +451,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
             Compiled::Insert { table, rows, .. } => Compiled::Explain(vec![format!("INSERT INTO {} ({} rows)", table.name, rows.len())]),
             _ => Compiled::Explain(vec!["(no plan for this statement)".into()]),
         },
-        Stmt::Insert { table, columns, rows, select } => {
+        Stmt::Insert { table, columns, rows, select, conflict } => {
             let planner = Planner::new(cat).with_hints(hints);
             let t = cat.table(table)?;
             let targets: Vec<usize> = match columns {
@@ -473,7 +473,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
                 if p.plan.schema.len() != targets.len() {
                     return Err(Error::Sql(format!("table {} has {} columns but the SELECT supplies {}", t.name, targets.len(), p.plan.schema.len())));
                 }
-                return Ok(Compiled::Insert { indexes: cat.indexes_of(&t.name), table: t, targets, rows: Vec::new(), source: Some(p.plan), subs: p.subs });
+                return Ok(Compiled::Insert { indexes: cat.indexes_of(&t.name), table: t, targets, rows: Vec::new(), source: Some(p.plan), subs: p.subs, conflict: *conflict });
             }
             let mut bound_rows = Vec::new();
             for r in rows {
@@ -490,7 +490,7 @@ pub fn compile(cat: &Catalog, hints: &std::collections::HashMap<String, f64>, st
                 bound_rows.push(br);
             }
             let subs = planner.subs.take();
-            Compiled::Insert { indexes: cat.indexes_of(&t.name), table: t, targets, rows: bound_rows, source: None, subs }
+            Compiled::Insert { indexes: cat.indexes_of(&t.name), table: t, targets, rows: bound_rows, source: None, subs, conflict: *conflict }
         }
         Stmt::Update { table, sets, filter } => {
             let planner = Planner::new(cat).with_hints(hints);
@@ -813,7 +813,7 @@ impl Connection {
         let sh = self.sh.clone();
         let cx = Cx { pager: &sh.pager, params, tx: ctx };
         match c {
-            Compiled::Insert { table, indexes, targets, rows, source, subs } => {
+            Compiled::Insert { table, indexes, targets, rows, source, subs, conflict } => {
                 let vals = if subs.is_empty() { Vec::new() } else { resolve_subs(subs, &cx)? };
                 let mut value_rows: Vec<Vec<Value>> = Vec::new();
                 if let Some(src) = source {
@@ -834,13 +834,39 @@ impl Connection {
                 }
                 let mut auto_next: Option<i64> = None;
                 let mut n = 0;
+                let mut replaced = 0u64;
                 for r in &value_rows {
-                    let row = build_insert_row(&sh, table, targets, r, &mut auto_next)?;
+                    let row = match build_insert_row(&sh, table, targets, r, &mut auto_next) {
+                        Ok(row) => row,
+                        // OR IGNORE skips a row that breaks NOT NULL as well
+                        Err(Error::Constraint(_)) if *conflict == Conflict::Ignore => continue,
+                        Err(e) => return Err(e),
+                    };
                     let known_new = row.1;
                     let mut p = sh.pager.lock().unwrap();
-                    insert_row(&mut p, table, indexes, &row.0, &ctx, known_new)?;
+                    match conflict {
+                        Conflict::Abort => {
+                            insert_row(&mut p, table, indexes, &row.0, &ctx, known_new)?;
+                        }
+                        Conflict::Ignore => match insert_row(&mut p, table, indexes, &row.0, &ctx, known_new) {
+                            Ok(_) => {}
+                            Err(Error::Constraint(_)) => continue,
+                            Err(e) => return Err(e),
+                        },
+                        Conflict::Replace => {
+                            if !known_new {
+                                for old_pk in conflicting_rows(&mut p, table, indexes, &row.0, &ctx)? {
+                                    if delete_row(&mut p, table, &old_pk, &ctx)? {
+                                        replaced += 1;
+                                    }
+                                }
+                            }
+                            insert_row(&mut p, table, indexes, &row.0, &ctx, known_new)?;
+                        }
+                    }
                     n += 1;
                 }
+                sh.dead_since_vacuum.fetch_add(replaced, Ordering::Relaxed);
                 Ok(QueryResult { affected: n, ..Default::default() })
             }
             Compiled::Update { table, indexes, scan, sets, subs } => {
@@ -1037,6 +1063,23 @@ impl Connection {
                     return Err(Error::Sql(format!("view {name} has {} columns but {} column names were given", planned.names.len(), cols.len())));
                 }
                 Catalog::save_view(&mut p, &ViewDef { name: name.clone(), cols: cols.clone(), sql: sql.clone() })?;
+            }
+            Stmt::AlterAddColumn { table, column } => {
+                let t = cat.table(table)?;
+                if column.primary_key || column.unique {
+                    return Err(Error::Sql("Cannot add a PRIMARY KEY or UNIQUE column".into()));
+                }
+                if column.not_null && matches!(column.default, None | Some(Value::Null)) {
+                    return Err(Error::Sql("Cannot add a NOT NULL column with default value NULL".into()));
+                }
+                if t.columns.iter().any(|c| c.name.eq_ignore_ascii_case(&column.name)) {
+                    return Err(Error::Sql(format!("duplicate column name: {}", column.name)));
+                }
+                let mut nt = (*t).clone();
+                nt.columns.push(Column { name: column.name.clone(), ty: column.ty, not_null: column.not_null, default: column.default.clone(), hidden: false });
+                Catalog::save_table(&mut p, &nt)?;
+                // statistics were gathered for the old column list
+                Catalog::remove(&mut p, b'S', &t.name)?;
             }
             Stmt::DropView { name, if_exists } => {
                 let Some(v) = cat.views.get(&name.to_ascii_lowercase()).cloned() else {

@@ -348,7 +348,7 @@ impl Parser {
         match word.as_str() {
             "create" => self.create(),
             "drop" => self.drop_stmt(),
-            "insert" => self.insert(),
+            "insert" | "replace" => self.insert(),
             "select" | "with" => Ok(Stmt::Select(Box::new(self.select()?))),
             "update" => self.update(),
             "delete" => self.delete(),
@@ -373,6 +373,18 @@ impl Parser {
                 self.eat_kw("plan");
                 let inner = self.statement()?;
                 Ok(Stmt::Explain(Box::new(inner)))
+            }
+            "alter" => {
+                self.bump();
+                self.expect_kw("table")?;
+                let table = self.ident()?;
+                if !self.is_kw("add") {
+                    return self.err_here("unsupported ALTER TABLE action (only ADD COLUMN)");
+                }
+                self.bump();
+                self.eat_kw("column");
+                let column = self.col_def()?;
+                Ok(Stmt::AlterAddColumn { table, column })
             }
             "analyze" => {
                 self.bump();
@@ -595,13 +607,25 @@ impl Parser {
     }
 
     fn insert(&mut self) -> Result<Stmt> {
-        self.bump();
+        let first = self.bump();
+        let mut conflict = if matches!(&first, Tok::Ident(s) if s.eq_ignore_ascii_case("replace")) { Conflict::Replace } else { Conflict::Abort };
+        if conflict == Conflict::Abort && self.eat_kw("or") {
+            conflict = if self.eat_kw("replace") {
+                Conflict::Replace
+            } else if self.eat_kw("ignore") {
+                Conflict::Ignore
+            } else if self.eat_kw("abort") {
+                Conflict::Abort
+            } else {
+                return self.err_here("unsupported conflict clause (expected REPLACE, IGNORE or ABORT)");
+            };
+        }
         self.expect_kw("into")?;
         let table = self.ident()?;
         let columns = if matches!(self.peek(), Tok::Sym("(")) { Some(self.ident_list()?) } else { None };
         if self.is_kw("select") || self.is_kw("with") {
             let sel = self.select()?;
-            return Ok(Stmt::Insert { table, columns, rows: Vec::new(), select: Some(Box::new(sel)) });
+            return Ok(Stmt::Insert { table, columns, rows: Vec::new(), select: Some(Box::new(sel)), conflict });
         }
         self.expect_kw("values")?;
         let mut rows = Vec::new();
@@ -617,7 +641,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(Stmt::Insert { table, columns, rows, select: None })
+        Ok(Stmt::Insert { table, columns, rows, select: None, conflict })
     }
 
     fn update(&mut self) -> Result<Stmt> {
@@ -752,11 +776,21 @@ impl Parser {
                     self.eat_kw("outer");
                     self.expect_kw("join")?;
                     JoinKind::Left
+                } else if self.is_kw("right") {
+                    self.bump();
+                    self.eat_kw("outer");
+                    self.expect_kw("join")?;
+                    JoinKind::Right
+                } else if self.is_kw("full") {
+                    self.bump();
+                    self.eat_kw("outer");
+                    self.expect_kw("join")?;
+                    JoinKind::Full
                 } else if self.is_kw("cross") {
                     self.bump();
                     self.expect_kw("join")?;
                     JoinKind::Cross
-                } else if self.is_kw("right") || self.is_kw("full") || self.is_kw("natural") {
+                } else if self.is_kw("natural") {
                     return perr(self.pos(), format!("unsupported join type '{}'", self.describe_word()));
                 } else {
                     break;

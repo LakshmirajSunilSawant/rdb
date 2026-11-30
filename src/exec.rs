@@ -691,6 +691,10 @@ fn drain(op: &mut dyn Op, cx: &Cx) -> Result<Vec<Row>> {
 struct NestedLoopJoinOp {
     left: Box<dyn Op>,
     right: Box<dyn Op>,
+    lwidth: usize,
+    /// RIGHT / FULL: which right rows matched some left row, and the next one to check at the end
+    rmatched: Vec<bool>,
+    tail: usize,
     rrows: Option<Vec<Row>>,
     on: Option<Expr>,
     kind: JoinKind,
@@ -704,11 +708,26 @@ impl Op for NestedLoopJoinOp {
     fn next(&mut self, cx: &Cx) -> Result<Option<Row>> {
         if self.rrows.is_none() {
             self.rrows = Some(drain(self.right.as_mut(), cx)?);
+            if matches!(self.kind, JoinKind::Right | JoinKind::Full) {
+                self.rmatched = vec![false; self.rrows.as_ref().unwrap().len()];
+            }
         }
         loop {
             if self.cur.is_none() {
                 match self.left.next(cx)? {
-                    None => return Ok(None),
+                    None => {
+                        if matches!(self.kind, JoinKind::Right | JoinKind::Full) {
+                            let rrows = self.rrows.as_ref().unwrap();
+                            while self.tail < rrows.len() {
+                                let i = self.tail;
+                                self.tail += 1;
+                                if !self.rmatched[i] {
+                                    return Ok(Some(concat(&vec![Value::Null; self.lwidth], &rrows[i])));
+                                }
+                            }
+                        }
+                        return Ok(None);
+                    }
                     Some(l) => {
                         self.cur = Some(l);
                         self.pos = 0;
@@ -719,16 +738,20 @@ impl Op for NestedLoopJoinOp {
             let rrows = self.rrows.as_ref().unwrap();
             let l = self.cur.as_ref().unwrap();
             while self.pos < rrows.len() {
-                let r = &rrows[self.pos];
+                let ri = self.pos;
+                let r = &rrows[ri];
                 self.pos += 1;
                 let c = concat(l, r);
                 if passes(&self.on, &c, cx.params)? {
                     self.matched = true;
+                    if !self.rmatched.is_empty() {
+                        self.rmatched[ri] = true;
+                    }
                     return Ok(Some(c));
                 }
             }
             let l = self.cur.take().unwrap();
-            if self.kind == JoinKind::Left && !self.matched {
+            if matches!(self.kind, JoinKind::Left | JoinKind::Full) && !self.matched {
                 return Ok(Some(concat(&l, &vec![Value::Null; self.rwidth])));
             }
         }
@@ -745,6 +768,10 @@ struct HashJoinOp {
     kind: JoinKind,
     rwidth: usize,
     built: Option<(Vec<Row>, FxMap<Vec<u8>, usize>, Vec<Vec<usize>>, FxMap<i64, usize>)>,
+    lwidth: usize,
+    /// RIGHT / FULL: which build rows matched, and the next one to check once the probe side is done
+    bmatched: Vec<bool>,
+    tail: usize,
     cur: Option<Row>,
     /// probe-row buffer kept between rows
     spare: Option<Row>,
@@ -790,6 +817,9 @@ impl Op for HashJoinOp {
                     },
                 }
             }
+            if matches!(self.kind, JoinKind::Right | JoinKind::Full) {
+                self.bmatched = vec![false; rows.len()];
+            }
             self.built = Some((rows, map, groups, imap));
         }
         loop {
@@ -797,6 +827,20 @@ impl Op for HashJoinOp {
                 let mut p = self.spare.take().unwrap_or_default();
                 let more = if self.build_left { self.right.next_into(cx, &mut p)? } else { self.left.next_into(cx, &mut p)? };
                 if !more {
+                    // probe side exhausted: RIGHT / FULL still owe the build rows nobody matched
+                    if matches!(self.kind, JoinKind::Right | JoinKind::Full) {
+                        let rows = &self.built.as_ref().unwrap().0;
+                        while self.tail < rows.len() {
+                            let i = self.tail;
+                            self.tail += 1;
+                            if !self.bmatched[i] {
+                                out.clear();
+                                out.resize(self.lwidth, Value::Null);
+                                out.extend_from_slice(&rows[i]);
+                                return Ok(true);
+                            }
+                        }
+                    }
                     return Ok(false);
                 }
                 let keys = if self.build_left { &self.rkeys } else { &self.lkeys };
@@ -817,7 +861,8 @@ impl Op for HashJoinOp {
                 None => &[],
             };
             while self.pos < matches.len() {
-                let b = &rows[matches[self.pos]];
+                let bi = matches[self.pos];
+                let b = &rows[bi];
                 self.pos += 1;
                 out.clear();
                 if self.build_left {
@@ -829,11 +874,14 @@ impl Op for HashJoinOp {
                 }
                 if passes(&self.residual, out, cx.params)? {
                     self.matched = true;
+                    if !self.bmatched.is_empty() {
+                        self.bmatched[bi] = true;
+                    }
                     return Ok(true);
                 }
             }
             let p = self.cur.take().unwrap();
-            if self.kind == JoinKind::Left && !self.matched {
+            if matches!(self.kind, JoinKind::Left | JoinKind::Full) && !self.matched {
                 out.clear();
                 out.extend_from_slice(&p);
                 out.resize(p.len() + self.rwidth, Value::Null);
@@ -979,7 +1027,7 @@ pub fn build(plan: &Plan) -> Box<dyn Op> {
         Node::Join { left, right, kind, strat } => {
             let rwidth = right.schema.len();
             match strat {
-                JoinStrategy::Nested { on } => Box::new(NestedLoopJoinOp { left: build(left), right: build(right), rrows: None, on: on.clone(), kind: *kind, rwidth, cur: None, pos: 0, matched: false }),
+                JoinStrategy::Nested { on } => Box::new(NestedLoopJoinOp { left: build(left), right: build(right), lwidth: left.schema.len(), rmatched: Vec::new(), tail: 0, rrows: None, on: on.clone(), kind: *kind, rwidth, cur: None, pos: 0, matched: false }),
                 JoinStrategy::Hash { lkeys, rkeys, residual, build_left } => Box::new(HashJoinOp {
                     left: build(left),
                     right: build(right),
@@ -990,6 +1038,9 @@ pub fn build(plan: &Plan) -> Box<dyn Op> {
                     kind: *kind,
                     rwidth,
                     built: None,
+                    lwidth: left.schema.len(),
+                    bmatched: Vec::new(),
+                    tail: 0,
                     cur: None,
                     spare: None,
                     group: None,

@@ -1003,7 +1003,7 @@ impl<'a> Planner<'a> {
         let identity: Vec<usize> = (0..n).collect();
         let (base_plan, base_cost) = self.plan_from_order(sel, &identity)?;
         // Inner/cross joins of up to four tables: try every join order and keep a clearly cheaper one.
-        let reorderable = (2..=4).contains(&n) && sel.joins.iter().all(|j| j.kind != JoinKind::Left);
+        let reorderable = (2..=4).contains(&n) && sel.joins.iter().all(|j| !matches!(j.kind, JoinKind::Left | JoinKind::Right | JoinKind::Full));
         if !reorderable {
             return Ok(base_plan);
         }
@@ -1062,6 +1062,9 @@ impl<'a> Planner<'a> {
         };
         let all: Vec<(&TableRef, JoinKind, Option<&Expr>)> = std::iter::once((from, JoinKind::Inner, None)).chain(sel.joins.iter().map(|j| (&j.table, j.kind, j.on.as_ref()))).collect();
         let identity = order.iter().enumerate().all(|(p, &o)| p == o);
+        // With a RIGHT or FULL join in the chain no filter is pushed below a join: WHERE terms run after
+        // all joins and ON terms stay at their own join, which is always correct.
+        let outer_rf = all.iter().any(|(_, k, _)| matches!(k, JoinKind::Right | JoinKind::Full));
         for (pos, &o) in order.iter().enumerate() {
             let kind = if pos == 0 || !identity { JoinKind::Inner } else { all[o].1 };
             add(all[o].0, kind, &mut tabs, &mut schema)?;
@@ -1112,7 +1115,11 @@ impl<'a> Planner<'a> {
             }
         };
         for c in where_conj {
-            place(c, true, &tabs, &mut pushed, &mut join_conj, &mut post, &mut final_filters);
+            if outer_rf {
+                final_filters.push(c);
+            } else {
+                place(c, true, &tabs, &mut pushed, &mut join_conj, &mut post, &mut final_filters);
+            }
         }
         let mut left_on: Vec<Vec<Expr>> = vec![Vec::new(); n];
         for o in 1..n {
@@ -1134,6 +1141,10 @@ impl<'a> Planner<'a> {
                         } else {
                             left_on[i].push(c);
                         }
+                    } else if matches!(jkind, JoinKind::Right | JoinKind::Full) {
+                        left_on[i].push(c);
+                    } else if outer_rf {
+                        join_conj[i].push(c);
                     } else {
                         place(c, false, &tabs, &mut pushed, &mut join_conj, &mut post, &mut final_filters);
                     }
@@ -1151,7 +1162,7 @@ impl<'a> Planner<'a> {
         for i in 1..n {
             let right = scan_of(i, &pushed);
             let kind = tabs[i].kind;
-            let conds: Vec<Expr> = if kind == JoinKind::Left { left_on[i].clone() } else { join_conj[i].clone() };
+            let conds: Vec<Expr> = if matches!(kind, JoinKind::Left | JoinKind::Right | JoinKind::Full) { left_on[i].clone() } else { join_conj[i].clone() };
             let off = tabs[i].offset;
             let rw = width(i);
             // equi pairs: (left expr over [0,off), right column of table i)
@@ -1192,7 +1203,7 @@ impl<'a> Planner<'a> {
                 let col_pairs: Vec<(Expr, usize)> = pairs.iter().filter_map(|(l, r)| if let Expr::Slot(c) = r { Some((l.clone(), *c)) } else { None }).collect();
                 join_cost = hash_cost;
                 let mut chosen = JoinStrategy::Hash { lkeys, rkeys, residual: join_and(residual.clone()), build_left: false };
-                if let Some((access, matches, _)) = join_access(self.cat, &tabs[i].table, &col_pairs, total_r) {
+                if let Some((access, matches, _)) = join_access(self.cat, &tabs[i].table, &col_pairs, total_r).filter(|_| !matches!(kind, JoinKind::Right | JoinKind::Full)) {
                     // calibrated against a measured 100k x 1M join: probing the index cost about 4x the hash join
                     let nl_cost = est_l * (12.0 + 8.0 * matches);
                     if nl_cost < hash_cost {
@@ -1203,7 +1214,7 @@ impl<'a> Planner<'a> {
                 }
                 // an inner hash join may build on the smaller input
                 if let JoinStrategy::Hash { build_left, .. } = &mut chosen {
-                    if kind != JoinKind::Left && est_l < est_r {
+                    if matches!(kind, JoinKind::Inner | JoinKind::Cross) && est_l < est_r {
                         *build_left = true;
                     }
                 }
@@ -1475,6 +1486,8 @@ pub fn explain(p: &Plan, depth: usize, out: &mut Vec<String>) {
             let k = match kind {
                 JoinKind::Inner => "INNER",
                 JoinKind::Left => "LEFT",
+                JoinKind::Right => "RIGHT",
+                JoinKind::Full => "FULL",
                 JoinKind::Cross => "CROSS",
             };
             match strat {

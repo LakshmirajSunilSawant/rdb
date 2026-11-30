@@ -564,19 +564,29 @@ pub fn decode_row_masked(buf: &[u8], ncols: usize, needed: Option<&[bool]>) -> R
 
 /// Like `decode_row_masked`, but appends the `ncols` values to `out` (nothing is appended on error).
 pub fn decode_row_masked_into(buf: &[u8], ncols: usize, needed: Option<&[bool]>, out: &mut Vec<Value>) -> Result<()> {
+    decode_row_with(buf, ncols, needed, out, &|_| Value::Null)
+}
+
+/// Like `decode_row_masked_into`; `missing(col)` supplies the value of a trailing column the stored
+/// row predates (a column added by ALTER TABLE after the row was written).
+pub fn decode_row_with(buf: &[u8], ncols: usize, needed: Option<&[bool]>, out: &mut Vec<Value>, missing: &dyn Fn(usize) -> Value) -> Result<()> {
     let start = out.len();
-    let r = decode_cols(buf, ncols, needed, out);
+    let r = decode_cols(buf, ncols, needed, out, missing);
     if r.is_err() {
         out.truncate(start);
     }
     r
 }
 
-fn decode_cols(buf: &[u8], ncols: usize, needed: Option<&[bool]>, row: &mut Vec<Value>) -> Result<()> {
+fn decode_cols(buf: &[u8], ncols: usize, needed: Option<&[bool]>, row: &mut Vec<Value>, missing: &dyn Fn(usize) -> Value) -> Result<()> {
     let mut pos = 0;
     let trunc = || Error::Corruption("truncated row".into());
     for col in 0..ncols {
         let want = needed.map_or(true, |n| n.get(col).copied().unwrap_or(true));
+        if pos >= buf.len() && col > 0 {
+            row.push(if want { missing(col) } else { Value::Null });
+            continue;
+        }
         let tag = *buf.get(pos).ok_or_else(trunc)?;
         pos += 1;
         row.push(match tag {

@@ -21,7 +21,8 @@ pub enum Stmt {
     DropIndex { name: String, if_exists: bool },
     CreateView { name: String, if_not_exists: bool, cols: Vec<String>, sql: String, select: Box<Select> },
     DropView { name: String, if_exists: bool },
-    Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>>, select: Option<Box<Select>> },
+    AlterAddColumn { table: String, column: ColDef },
+    Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>>, select: Option<Box<Select>>, conflict: Conflict },
     Select(Box<Select>),
     Update { table: String, sets: Vec<(String, Expr)>, filter: Option<Expr> },
     Delete { table: String, filter: Option<Expr> },
@@ -32,6 +33,17 @@ pub enum Stmt {
     Analyze(Option<String>),
     Vacuum,
     Pragma { name: String, arg: Option<String> },
+}
+
+/// What an INSERT does when a row violates a PRIMARY KEY / UNIQUE constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflict {
+    /// fail the statement (the default)
+    Abort,
+    /// `INSERT OR IGNORE`: skip the offending row
+    Ignore,
+    /// `INSERT OR REPLACE` / `REPLACE INTO`: delete the rows in the way, then insert
+    Replace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +104,8 @@ impl TableRef {
 pub enum JoinKind {
     Inner,
     Left,
+    Right,
+    Full,
     Cross,
 }
 
