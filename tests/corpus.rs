@@ -63,7 +63,8 @@ fn run_file(name: &str, plan_hint: Option<&str>) {
             (Err(e), false) => failures.push(format!("#{n} {}\n   engine error: {e}", case.sql)),
             (Ok(_), true) => failures.push(format!("#{n} {}\n   expected an error (SQLite rejected it)", case.sql)),
             (Ok(r), false) => {
-                let is_select = case.sql.trim_start().to_ascii_uppercase().starts_with("SELECT");
+                let up = case.sql.trim_start().to_ascii_uppercase();
+                let is_select = up.starts_with("SELECT") || up.starts_with("WITH");
                 if is_select {
                     let mut got = r.render_rows();
                     let mut want = case.rows.clone();
@@ -110,4 +111,9 @@ fn corpus_p5_subqueries_sets() {
 #[test]
 fn corpus_p6_advanced() {
     run_file("p6_advanced", None);
+}
+
+#[test]
+fn corpus_p7_more() {
+    run_file("p7_more", None);
 }

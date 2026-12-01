@@ -210,7 +210,7 @@ fn lex(src: &str) -> Result<Vec<Token>> {
 
 /// Words that cannot be used as bare identifiers / implicit aliases.
 const RESERVED: &[&str] = &[
-    "select", "from", "where", "group", "having", "order", "limit", "offset", "join", "inner", "left", "right", "full", "cross", "outer", "on", "and", "or", "not", "as", "union", "intersect", "except", "values", "set", "into", "by", "is", "in", "like", "between", "case", "when", "then", "else", "end", "null", "distinct", "natural", "using",
+    "select", "from", "where", "group", "having", "order", "limit", "offset", "join", "inner", "left", "right", "full", "cross", "outer", "on", "and", "or", "not", "as", "union", "intersect", "except", "values", "set", "into", "by", "is", "in", "like", "between", "case", "when", "then", "else", "end", "null", "distinct", "natural", "using", "window",
 ];
 
 struct Parser {
@@ -378,8 +378,24 @@ impl Parser {
                 self.bump();
                 self.expect_kw("table")?;
                 let table = self.ident()?;
+                if self.eat_kw("rename") {
+                    if self.eat_kw("to") {
+                        let new_name = self.ident()?;
+                        return Ok(Stmt::AlterRenameTable { table, new_name });
+                    }
+                    self.eat_kw("column");
+                    let old = self.ident()?;
+                    self.expect_kw("to")?;
+                    let new = self.ident()?;
+                    return Ok(Stmt::AlterRenameColumn { table, old, new });
+                }
+                if self.eat_kw("drop") {
+                    self.eat_kw("column");
+                    let column = self.ident()?;
+                    return Ok(Stmt::AlterDropColumn { table, column });
+                }
                 if !self.is_kw("add") {
-                    return self.err_here("unsupported ALTER TABLE action (only ADD COLUMN)");
+                    return self.err_here("unsupported ALTER TABLE action (expected ADD, DROP or RENAME)");
                 }
                 self.bump();
                 self.eat_kw("column");
@@ -616,8 +632,12 @@ impl Parser {
                 Conflict::Ignore
             } else if self.eat_kw("abort") {
                 Conflict::Abort
+            } else if self.eat_kw("fail") {
+                Conflict::Fail
+            } else if self.eat_kw("rollback") {
+                Conflict::Rollback
             } else {
-                return self.err_here("unsupported conflict clause (expected REPLACE, IGNORE or ABORT)");
+                return self.err_here("expected REPLACE, IGNORE, ABORT, FAIL or ROLLBACK");
             };
         }
         self.expect_kw("into")?;
@@ -696,9 +716,7 @@ impl Parser {
     /// ORDER BY / LIMIT that apply to the combined result.
     /// `WITH name [(col, ...)] AS (select) [, ...]` (the keyword is already consumed)
     fn cte_list(&mut self) -> Result<Vec<Cte>> {
-        if self.is_kw("recursive") {
-            return self.err_here("unsupported: recursive CTEs");
-        }
+        let recursive = self.eat_kw("recursive");
         let mut out = Vec::new();
         loop {
             let name = self.ident()?;
@@ -707,7 +725,7 @@ impl Parser {
             self.expect_sym("(")?;
             let select = self.select()?;
             self.expect_sym(")")?;
-            out.push(Cte { name, cols, select });
+            out.push(Cte { recursive, name, cols, select });
             if !self.eat_sym(",") {
                 break;
             }
@@ -761,9 +779,10 @@ impl Parser {
             sel.from = Some(self.table_ref()?);
             loop {
                 if self.eat_sym(",") {
-                    sel.joins.push(Join { kind: JoinKind::Cross, table: self.table_ref()?, on: None });
+                    sel.joins.push(Join { kind: JoinKind::Cross, table: self.table_ref()?, on: None, using: Vec::new(), natural: false });
                     continue;
                 }
+                let mut natural = false;
                 let kind = if self.is_kw("join") {
                     self.bump();
                     JoinKind::Inner
@@ -791,21 +810,40 @@ impl Parser {
                     self.expect_kw("join")?;
                     JoinKind::Cross
                 } else if self.is_kw("natural") {
-                    return perr(self.pos(), format!("unsupported join type '{}'", self.describe_word()));
+                    self.bump();
+                    let k = if self.eat_kw("left") {
+                        self.eat_kw("outer");
+                        JoinKind::Left
+                    } else if self.eat_kw("right") {
+                        self.eat_kw("outer");
+                        JoinKind::Right
+                    } else if self.eat_kw("full") {
+                        self.eat_kw("outer");
+                        JoinKind::Full
+                    } else {
+                        self.eat_kw("inner");
+                        JoinKind::Inner
+                    };
+                    self.expect_kw("join")?;
+                    natural = true;
+                    k
                 } else {
                     break;
                 };
                 let table = self.table_ref()?;
+                let mut using = Vec::new();
                 let on = if kind == JoinKind::Cross {
                     None
+                } else if natural {
+                    None
+                } else if self.eat_kw("using") {
+                    using = self.ident_list()?;
+                    None
                 } else {
-                    if self.is_kw("using") {
-                        return perr(self.pos(), "unsupported: JOIN ... USING");
-                    }
                     self.expect_kw("on")?;
                     Some(self.expr()?)
                 };
-                sel.joins.push(Join { kind, table, on });
+                sel.joins.push(Join { kind, table, on, using, natural });
             }
         }
         if self.eat_kw("where") {
@@ -823,6 +861,18 @@ impl Parser {
         }
         if self.eat_kw("having") {
             sel.having = Some(self.expr()?);
+        }
+        if self.eat_kw("window") {
+            loop {
+                let name = self.ident()?;
+                self.expect_kw("as")?;
+                self.expect_sym("(")?;
+                let (base, partition, order, frame) = self.window_spec()?;
+                sel.windows.push(WindowDef { name, base, partition, order, frame });
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
         }
         Ok(sel)
     }
@@ -1170,6 +1220,99 @@ impl Parser {
         Ok(Expr::Case { whens, else_ })
     }
 
+    /// The inside of `OVER ( ... )` or `WINDOW name AS ( ... )`, after the opening parenthesis; consumes the closing one.
+    #[allow(clippy::type_complexity)]
+    fn window_spec(&mut self) -> Result<(Option<String>, Vec<Expr>, Vec<(Expr, bool)>, Option<Frame>)> {
+        let mut base = None;
+        if matches!(self.peek(), Tok::Ident(s) if !["partition", "order", "rows", "range", "groups"].contains(&s.to_ascii_lowercase().as_str())) || matches!(self.peek(), Tok::Quoted(_)) {
+            base = Some(self.ident()?);
+        }
+        let mut partition = Vec::new();
+        if self.eat_kw("partition") {
+            self.expect_kw("by")?;
+            loop {
+                partition.push(self.expr()?);
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+        }
+        let mut order = Vec::new();
+        if self.eat_kw("order") {
+            self.expect_kw("by")?;
+            loop {
+                let e = self.expr()?;
+                let desc = if self.eat_kw("desc") {
+                    true
+                } else {
+                    self.eat_kw("asc");
+                    false
+                };
+                order.push((e, desc));
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+        }
+        let mut frame = None;
+        if self.is_kw("rows") || self.is_kw("range") || self.is_kw("groups") {
+            let pos = self.pos();
+            let unit = if self.eat_kw("rows") {
+                FrameUnit::Rows
+            } else if self.eat_kw("range") {
+                FrameUnit::Range
+            } else {
+                self.bump();
+                FrameUnit::Groups
+            };
+            let (start, end) = if self.eat_kw("between") {
+                let s = self.frame_bound()?;
+                self.expect_kw("and")?;
+                (s, self.frame_bound()?)
+            } else {
+                (self.frame_bound()?, FrameBound::CurrentRow)
+            };
+            let rank = |b: &FrameBound| match b {
+                FrameBound::UnboundedPreceding => 0,
+                FrameBound::Preceding(_) => 1,
+                FrameBound::CurrentRow => 2,
+                FrameBound::Following(_) => 3,
+                FrameBound::UnboundedFollowing => 4,
+            };
+            if matches!(start, FrameBound::UnboundedFollowing) || matches!(end, FrameBound::UnboundedPreceding) || rank(&start) > rank(&end) {
+                return perr(pos, "unsupported frame: the frame start cannot come after its end");
+            }
+            if self.is_kw("exclude") {
+                return self.err_here("unsupported: EXCLUDE in a window frame");
+            }
+            frame = Some(Frame { unit, start, end });
+        }
+        self.expect_sym(")")?;
+        Ok((base, partition, order, frame))
+    }
+
+    fn frame_bound(&mut self) -> Result<FrameBound> {
+        if self.eat_kw("unbounded") {
+            return if self.eat_kw("preceding") {
+                Ok(FrameBound::UnboundedPreceding)
+            } else {
+                self.expect_kw("following")?;
+                Ok(FrameBound::UnboundedFollowing)
+            };
+        }
+        if self.eat_kw("current") {
+            self.expect_kw("row")?;
+            return Ok(FrameBound::CurrentRow);
+        }
+        let e = self.additive()?;
+        if self.eat_kw("preceding") {
+            Ok(FrameBound::Preceding(Box::new(e)))
+        } else {
+            self.expect_kw("following")?;
+            Ok(FrameBound::Following(Box::new(e)))
+        }
+    }
+
     fn column_or_call(&mut self) -> Result<Expr> {
         let first_pos = self.pos();
         let quoted = matches!(self.peek(), Tok::Quoted(_));
@@ -1200,45 +1343,16 @@ impl Parser {
                 if distinct {
                     return perr(first_pos, "DISTINCT is not supported in window functions");
                 }
-                if !matches!(self.peek(), Tok::Sym("(")) {
-                    return self.err_here("unsupported: named windows (expected '(' after OVER)");
-                }
-                self.bump();
-                let mut partition = Vec::new();
-                if self.eat_kw("partition") {
-                    self.expect_kw("by")?;
-                    loop {
-                        partition.push(self.expr()?);
-                        if !self.eat_sym(",") {
-                            break;
-                        }
-                    }
-                }
-                let mut order = Vec::new();
-                if self.eat_kw("order") {
-                    self.expect_kw("by")?;
-                    loop {
-                        let e = self.expr()?;
-                        let desc = if self.eat_kw("desc") {
-                            true
-                        } else {
-                            self.eat_kw("asc");
-                            false
-                        };
-                        order.push((e, desc));
-                        if !self.eat_sym(",") {
-                            break;
-                        }
-                    }
-                }
-                if self.is_kw("rows") || self.is_kw("range") || self.is_kw("groups") {
-                    return self.err_here("unsupported: window frame clauses (the default frame is used)");
-                }
-                self.expect_sym(")")?;
+                let (base, partition, order, frame) = if matches!(self.peek(), Tok::Sym("(")) {
+                    self.bump();
+                    self.window_spec()?
+                } else {
+                    (Some(self.ident()?), Vec::new(), Vec::new(), None)
+                };
                 if star && lname != "count" {
                     return perr(first_pos, format!("'*' is only valid in COUNT(*), not {lname}"));
                 }
-                return Ok(Expr::Window(Box::new(WindowCall { name: lname, args, star, partition, order })));
+                return Ok(Expr::Window(Box::new(WindowCall { name: lname, args, star, base, partition, order, frame })));
             }
             if star && lname != "count" {
                 return perr(first_pos, format!("'*' is only valid in COUNT(*), not {lname}"));
@@ -1369,9 +1483,23 @@ mod tests {
         assert_eq!(err_pos("SELECT * FROM (1)"), 15);
         ok("SELECT * FROM t RIGHT JOIN u ON 1");
         ok("SELECT * FROM t FULL OUTER JOIN u ON 1");
-        assert_eq!(err_pos("SELECT * FROM t NATURAL JOIN u"), 16);
+        ok("SELECT * FROM t NATURAL JOIN u");
+        ok("SELECT * FROM t NATURAL LEFT JOIN u");
+        ok("SELECT * FROM t JOIN u USING (a, b)");
+        assert_eq!(err_pos("SELECT * FROM t NATURAL u"), 24);
         ok("SELECT row_number() OVER (PARTITION BY b ORDER BY a DESC) FROM t");
-        assert_eq!(err_pos("SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t"), 31);
+        ok("SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t");
+        ok("SELECT sum(a) OVER (ORDER BY a RANGE BETWEEN UNBOUNDED PRECEDING AND 2 FOLLOWING) FROM t");
+        ok("SELECT sum(a) OVER (ORDER BY a GROUPS 1 PRECEDING) FROM t");
+        ok("SELECT sum(a) OVER w FROM t WINDOW w AS (ORDER BY a)");
+        ok("SELECT sum(a) OVER (w ORDER BY a) FROM t WINDOW w AS (PARTITION BY b), v AS (w)");
+        assert_eq!(err_pos("SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN CURRENT ROW AND 1 PRECEDING) FROM t"), 31);
+        assert_eq!(err_pos("SELECT sum(a) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS) FROM t"), 72);
+        ok("ALTER TABLE t RENAME TO u");
+        ok("ALTER TABLE t RENAME COLUMN a TO b");
+        ok("ALTER TABLE t DROP COLUMN a");
+        ok("INSERT OR FAIL INTO t VALUES (1)");
+        ok("INSERT OR ROLLBACK INTO t VALUES (1)");
         assert_eq!(err_pos("CREATE TABLE t (a FANCYTYPE)"), 18);
         assert_eq!(err_pos("SELECT 1 2"), 9);
     }

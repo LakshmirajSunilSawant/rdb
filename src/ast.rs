@@ -57,6 +57,9 @@ pub enum Stmt {
     CreateView { name: String, if_not_exists: bool, cols: Vec<String>, sql: String, select: Box<Select> },
     DropView { name: String, if_exists: bool },
     AlterAddColumn { table: String, column: ColDef },
+    AlterRenameTable { table: String, new_name: String },
+    AlterRenameColumn { table: String, old: String, new: String },
+    AlterDropColumn { table: String, column: String },
     Insert { table: String, columns: Option<Vec<String>>, rows: Vec<Vec<Expr>>, select: Option<Box<Select>>, conflict: Conflict },
     Select(Box<Select>),
     Update { table: String, sets: Vec<(String, Expr)>, filter: Option<Expr> },
@@ -73,8 +76,12 @@ pub enum Stmt {
 /// What an INSERT does when a row violates a PRIMARY KEY / UNIQUE constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
-    /// fail the statement (the default)
+    /// `INSERT OR ABORT`: undo the whole statement and fail it (the default)
     Abort,
+    /// `INSERT OR FAIL`: stop at the offending row but keep the rows the statement already inserted
+    Fail,
+    /// `INSERT OR ROLLBACK`: fail the statement and roll back the whole transaction
+    Rollback,
     /// `INSERT OR IGNORE`: skip the offending row
     Ignore,
     /// `INSERT OR REPLACE` / `REPLACE INTO`: delete the rows in the way, then insert
@@ -105,10 +112,14 @@ pub struct Select {
     pub compound: Vec<(SetOp, Select)>,
     /// `WITH name [(cols)] AS (select), ...` in front of this SELECT
     pub ctes: Vec<Cte>,
+    /// `WINDOW name AS (...)` definitions of this SELECT
+    pub windows: Vec<WindowDef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cte {
+    /// written `WITH RECURSIVE`
+    pub recursive: bool,
     pub name: String,
     pub cols: Vec<String>,
     pub select: Select,
@@ -149,6 +160,10 @@ pub struct Join {
     pub kind: JoinKind,
     pub table: TableRef,
     pub on: Option<Expr>,
+    /// `JOIN ... USING (a, b)`; the planner turns it into an ON condition
+    pub using: Vec<String>,
+    /// `NATURAL JOIN`: joins on every column name the two sides share
+    pub natural: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,14 +245,69 @@ pub enum Expr {
     CorrRun { run: RunHandle, kind: CorrKind, outer: Vec<Expr>, lhs: Option<Box<Expr>>, negated: bool },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameUnit {
+    Rows,
+    Range,
+    Groups,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FrameBound {
+    UnboundedPreceding,
+    Preceding(Box<Expr>),
+    CurrentRow,
+    Following(Box<Expr>),
+    UnboundedFollowing,
+}
+
+/// `ROWS | RANGE | GROUPS BETWEEN start AND end`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub unit: FrameUnit,
+    pub start: FrameBound,
+    pub end: FrameBound,
+}
+
+impl Frame {
+    pub fn bound_exprs(&self) -> impl Iterator<Item = &Expr> {
+        [&self.start, &self.end].into_iter().filter_map(|b| match b {
+            FrameBound::Preceding(e) | FrameBound::Following(e) => Some(&**e),
+            _ => None,
+        })
+    }
+
+    pub fn map_bounds(&self, f: &mut dyn FnMut(&Expr) -> Expr) -> Frame {
+        let mut m = |b: &FrameBound| match b {
+            FrameBound::Preceding(e) => FrameBound::Preceding(Box::new(f(e))),
+            FrameBound::Following(e) => FrameBound::Following(Box::new(f(e))),
+            other => other.clone(),
+        };
+        Frame { unit: self.unit, start: m(&self.start), end: m(&self.end) }
+    }
+}
+
+/// A named window from a `WINDOW` clause (it may build on another one).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowDef {
+    pub name: String,
+    pub base: Option<String>,
+    pub partition: Vec<Expr>,
+    pub order: Vec<(Expr, bool)>,
+    pub frame: Option<Frame>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowCall {
     pub name: String,
     pub args: Vec<Expr>,
     pub star: bool,
+    /// `OVER w` / `OVER (w ...)`: the named window this one builds on
+    pub base: Option<String>,
     pub partition: Vec<Expr>,
     /// (expression, descending)
     pub order: Vec<(Expr, bool)>,
+    pub frame: Option<Frame>,
 }
 
 pub const AGGREGATES: [&str; 5] = ["count", "sum", "avg", "min", "max"];
@@ -292,7 +362,7 @@ impl Expr {
                 }
             }
             Expr::Window(w) => {
-                for a in w.args.iter().chain(w.partition.iter()).chain(w.order.iter().map(|(e, _)| e)) {
+                for a in w.args.iter().chain(w.partition.iter()).chain(w.order.iter().map(|(e, _)| e)).chain(w.frame.iter().flat_map(|fr| fr.bound_exprs())) {
                     a.walk(f);
                 }
             }
@@ -345,8 +415,10 @@ impl Expr {
                 name: w.name.clone(),
                 args: w.args.iter().map(|x| x.map(f)).collect(),
                 star: w.star,
+                base: w.base.clone(),
                 partition: w.partition.iter().map(|x| x.map(f)).collect(),
                 order: w.order.iter().map(|(x, d)| (x.map(f), *d)).collect(),
+                frame: w.frame.as_ref().map(|fr| fr.map_bounds(&mut |x| x.map(f))),
             })),
             Expr::Case { whens, else_ } => {
                 let w = whens.iter().map(|(c, r)| (c.map(f), r.map(f))).collect();
@@ -399,7 +471,24 @@ impl Expr {
                 for (x, d) in &w.order {
                     order.push((f(x)?, *d));
                 }
-                Expr::Window(Box::new(WindowCall { name: w.name.clone(), args, star: w.star, partition, order }))
+                let frame = match &w.frame {
+                    Some(fr) => {
+                        let mut err = None;
+                        let nf = fr.map_bounds(&mut |x| match f(x) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                err.get_or_insert(e);
+                                x.clone()
+                            }
+                        });
+                        if let Some(e) = err {
+                            return Err(e);
+                        }
+                        Some(nf)
+                    }
+                    None => None,
+                };
+                Expr::Window(Box::new(WindowCall { name: w.name.clone(), args, star: w.star, base: w.base.clone(), partition, order, frame }))
             }
             Expr::Case { whens, else_ } => {
                 let mut w = Vec::new();

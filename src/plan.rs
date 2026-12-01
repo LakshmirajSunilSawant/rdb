@@ -61,6 +61,7 @@ pub struct WinSpec {
     pub star: bool,
     pub partition: Vec<Expr>,
     pub order: Vec<(Expr, bool)>,
+    pub frame: Option<Frame>,
 }
 
 /// A subquery lowered out of an expression: planned once, executed once per statement run, and
@@ -73,6 +74,20 @@ pub struct SubPlan {
     pub table: String,
     /// reads columns of the enclosing query: re-run per distinct set of outer values
     pub corr: bool,
+    /// recursive CTE: `plan` is the anchor, this the repeated part
+    pub rec: Option<Box<RecInfo>>,
+}
+
+/// The repeated part of a recursive CTE (`WITH RECURSIVE t AS (anchor UNION [ALL] step)`).
+#[derive(Clone, Debug)]
+pub struct RecInfo {
+    pub step: Plan,
+    /// placeholder table the step reads: the rows produced by the previous round
+    pub work: String,
+    /// UNION (not UNION ALL): drop rows already produced
+    pub distinct: bool,
+    /// stop after this many rows (a LIMIT that cannot change the answer)
+    pub cap: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -762,6 +777,11 @@ impl<'a> Planner<'a> {
 
     fn plan_select_scoped(&self, sel: &Select) -> Result<Planned> {
         for c in &sel.ctes {
+            if select_refs_table(&c.select, &c.name) {
+                let def = self.plan_recursive_cte(c, sel)?;
+                self.ctes.borrow_mut().push((c.name.clone(), def));
+                continue;
+            }
             let p = self.plan_select_inner(&c.select)?;
             let def = self.make_virtual(p, &c.cols)?;
             self.ctes.borrow_mut().push((c.name.clone(), def));
@@ -771,6 +791,80 @@ impl<'a> Planner<'a> {
         } else {
             self.plan_compound(sel)
         }
+    }
+
+    /// `name AS (anchor UNION [ALL] step)` where `step` reads `name`: planned as an anchor plus a
+    /// step plan whose scans of the CTE read the previous round's rows (see `resolve_subs`).
+    fn plan_recursive_cte(&self, c: &Cte, outer: &Select) -> Result<Arc<TableDef>> {
+        let s = &c.select;
+        let n = s.compound.len();
+        if n == 0 || select_refs_table(&Select { compound: Vec::new(), ..s.clone() }, &c.name) || s.compound[..n - 1].iter().any(|(_, x)| select_refs_table(x, &c.name)) {
+            return Err(Error::Sql(format!("recursive reference to {} must be in the last part of a UNION / UNION ALL", c.name)));
+        }
+        if !matches!(s.compound[n - 1].0, SetOp::Union | SetOp::UnionAll) {
+            return Err(Error::Sql("a recursive CTE must be combined with UNION or UNION ALL".into()));
+        }
+        if !s.order_by.is_empty() || s.offset.is_some() {
+            return Err(Error::Sql("ORDER BY / OFFSET in a recursive CTE is not supported".into()));
+        }
+        let distinct = s.compound.iter().any(|(op, _)| *op == SetOp::Union);
+        let mut anchor = s.clone();
+        anchor.compound.truncate(n - 1);
+        anchor.ctes.clear();
+        anchor.limit = None;
+        let step_sel = &s.compound[n - 1].1;
+        let anchor_p = self.plan_select_inner(&anchor)?;
+        if !c.cols.is_empty() && c.cols.len() != anchor_p.names.len() {
+            return Err(Error::Sql(format!("table {} has {} values for {} columns", c.name, anchor_p.names.len(), c.cols.len())));
+        }
+        let names: Vec<String> = if c.cols.is_empty() { anchor_p.names.clone() } else { c.cols.clone() };
+        let mk = |name: String| {
+            let columns = names.iter().map(|n| Column { name: n.clone(), ty: ColType::Integer, not_null: false, default: None, hidden: false }).collect();
+            Arc::new(TableDef { name, columns, pk: Vec::new(), root: 0 })
+        };
+        let work_def = mk(format!("$d{}r", self.subs.borrow().len()));
+        self.virt.borrow_mut().insert(work_def.name.clone(), work_def.clone());
+        self.ctes.borrow_mut().push((c.name.clone(), work_def.clone()));
+        let step_p = self.plan_select_inner(step_sel);
+        self.ctes.borrow_mut().pop();
+        let step_p = step_p?;
+        if step_p.plan.schema.len() != anchor_p.plan.schema.len() {
+            return Err(Error::Sql("SELECTs to the left and right of a compound operator do not have the same number of result columns".into()));
+        }
+        // a LIMIT inside the CTE, or an outer `SELECT .. FROM cte LIMIT n` that reads the rows unchanged, bounds the recursion
+        let lit = |e: &Option<Expr>| match e {
+            Some(Expr::Lit(Value::Int(k))) if *k >= 0 => Some(*k as usize),
+            _ => None,
+        };
+        let mut cap = lit(&s.limit);
+        let plain_outer = outer.from.as_ref().is_some_and(|f| f.subquery.is_none() && f.name.eq_ignore_ascii_case(&c.name))
+            && outer.joins.is_empty()
+            && outer.filter.is_none()
+            && outer.group_by.is_empty()
+            && outer.having.is_none()
+            && outer.order_by.is_empty()
+            && outer.compound.is_empty()
+            && !outer.distinct
+            && outer.windows.is_empty()
+            && outer.items.iter().all(|i| match i {
+                SelectItem::Expr(e, _) => !e.contains_aggregate() && {
+                    let mut w = false;
+                    e.walk(&mut |x| w |= matches!(x, Expr::Window(_) | Expr::Subquery(_) | Expr::Exists(_) | Expr::InSelect { .. }));
+                    !w
+                },
+                _ => true,
+            });
+        if plain_outer {
+            if let Some(k) = lit(&outer.limit) {
+                let total = k.saturating_add(lit(&outer.offset).unwrap_or(0));
+                cap = Some(cap.map_or(total, |c0| c0.min(total)));
+            }
+        }
+        let result = mk(format!("$d{}", self.subs.borrow().len()));
+        self.virt.borrow_mut().insert(result.name.clone(), result.clone());
+        let rec = RecInfo { step: step_p.plan, work: work_def.name.clone(), distinct, cap };
+        self.subs.borrow_mut().push(SubPlan { plan: anchor_p.plan, kind: SubKind::Table, table: result.name.clone(), corr: false, rec: Some(Box::new(rec)) });
+        Ok(result)
     }
 
     /// Register a planned SELECT as a table-like subquery: its rows are computed once per run and
@@ -783,7 +877,7 @@ impl<'a> Planner<'a> {
         let name = format!("$d{}", self.subs.borrow().len());
         let columns = names.into_iter().map(|n| Column { name: n, ty: ColType::Integer, not_null: false, default: None, hidden: false }).collect();
         let def = Arc::new(TableDef { name: name.clone(), columns, pk: Vec::new(), root: 0 });
-        self.subs.borrow_mut().push(SubPlan { plan: p.plan, kind: SubKind::Table, table: name.clone(), corr: false });
+        self.subs.borrow_mut().push(SubPlan { plan: p.plan, kind: SubKind::Table, table: name.clone(), corr: false, rec: None });
         self.virt.borrow_mut().insert(name, def.clone());
         Ok(def)
     }
@@ -843,7 +937,7 @@ impl<'a> Planner<'a> {
             return Err(Error::Sql("a subquery used as a value must return exactly one column".into()));
         }
         let mut v = self.subs.borrow_mut();
-        v.push(SubPlan { plan: p.plan, kind, table: String::new(), corr: !outer.is_empty() });
+        v.push(SubPlan { plan: p.plan, kind, table: String::new(), corr: !outer.is_empty(), rec: None });
         Ok((v.len() - 1, outer))
     }
 
@@ -891,16 +985,151 @@ impl<'a> Planner<'a> {
         for j in &mut s.joins {
             self.bind_derived(&mut j.table)?;
         }
+        self.desugar_using(&mut s)?;
         // names that belong to an enclosing query become parameters of this (correlated) subquery
         let my_scope = self.scope_of(&s)?;
-        let enclosing = self.outer.borrow().last().cloned();
-        if let Some(outer_scope) = enclosing {
-            self.rewrite_outer(&mut s, &my_scope, &outer_scope);
+        let scopes = self.outer.borrow().clone();
+        if !scopes.is_empty() {
+            self.rewrite_outer(&mut s, &my_scope, &scopes);
         }
         self.outer.borrow_mut().push(my_scope);
         let r = self.lower_clauses(s);
         self.outer.borrow_mut().pop();
         r
+    }
+
+    /// Turn `JOIN ... USING (...)` and `NATURAL JOIN` into plain ON conditions. The shared columns
+    /// appear once in `SELECT *`, and an unqualified reference to one means the left side (or
+    /// `coalesce(left, right)` after a RIGHT / FULL join).
+    fn desugar_using(&self, s: &mut Select) -> Result<()> {
+        if !s.joins.iter().any(|j| j.natural || !j.using.is_empty()) {
+            return Ok(());
+        }
+        let mut tabs: Vec<(String, Arc<TableDef>)> = Vec::new();
+        if let Some(t) = &s.from {
+            tabs.push((t.visible_name().to_string(), self.table_named(&t.name)?));
+        }
+        // (column, left table, right table, right/full join)
+        let mut merged: Vec<(String, String, String, bool)> = Vec::new();
+        for ji in 0..s.joins.len() {
+            let (vis, def) = {
+                let t = &s.joins[ji].table;
+                (t.visible_name().to_string(), self.table_named(&t.name)?)
+            };
+            let j = &mut s.joins[ji];
+            if j.natural || !j.using.is_empty() {
+                let cols: Vec<String> = if j.natural {
+                    def.columns.iter().filter(|c| !c.hidden && tabs.iter().any(|(_, d)| d.columns.iter().any(|x| !x.hidden && x.name.eq_ignore_ascii_case(&c.name)))).map(|c| c.name.clone()).collect()
+                } else {
+                    j.using.clone()
+                };
+                let mut conds = Vec::new();
+                for c in &cols {
+                    if !def.columns.iter().any(|x| !x.hidden && x.name.eq_ignore_ascii_case(c)) {
+                        return Err(Error::Sql(format!("cannot join using column {c} - column not present in both tables")));
+                    }
+                    let left = tabs
+                        .iter()
+                        .find(|(_, d)| d.columns.iter().any(|x| !x.hidden && x.name.eq_ignore_ascii_case(c)))
+                        .map(|(v, _)| v.clone())
+                        .ok_or_else(|| Error::Sql(format!("cannot join using column {c} - column not present in both tables")))?;
+                    conds.push(Expr::Binary(BinOp::Eq, Box::new(Expr::Column { table: Some(left.clone()), name: c.clone() }), Box::new(Expr::Column { table: Some(vis.clone()), name: c.clone() })));
+                    merged.push((c.clone(), left, vis.clone(), matches!(j.kind, JoinKind::Right | JoinKind::Full)));
+                }
+                j.on = join_and(conds);
+                if j.on.is_none() {
+                    // no shared columns: a cross join (or an always-true condition for outer kinds)
+                    if j.kind == JoinKind::Inner {
+                        j.kind = JoinKind::Cross;
+                    } else {
+                        j.on = Some(Expr::Lit(Value::Int(1)));
+                    }
+                }
+                j.using.clear();
+                j.natural = false;
+            }
+            tabs.push((vis, def));
+        }
+        if merged.is_empty() {
+            return Ok(());
+        }
+        let is_right_dup = |t: &str, c: &str| merged.iter().any(|(n, _, r, _)| r.eq_ignore_ascii_case(t) && n.eq_ignore_ascii_case(c));
+        let merged_expr = |c: &str| -> Option<Expr> {
+            merged.iter().find(|(n, ..)| n.eq_ignore_ascii_case(c)).map(|(n, l, r, outer)| {
+                let lc = Expr::Column { table: Some(l.clone()), name: n.clone() };
+                if *outer {
+                    Expr::Func { name: "coalesce".into(), args: vec![lc, Expr::Column { table: Some(r.clone()), name: n.clone() }], distinct: false, star: false }
+                } else {
+                    lc
+                }
+            })
+        };
+        // expand * so that each shared column appears once
+        let mut items = Vec::new();
+        for it in std::mem::take(&mut s.items) {
+            let want = |v: &str| match &it {
+                SelectItem::Star => true,
+                SelectItem::QualStar(q) => q.eq_ignore_ascii_case(v),
+                _ => false,
+            };
+            if matches!(it, SelectItem::Star | SelectItem::QualStar(_)) {
+                for (vis, def) in tabs.iter().filter(|(v, _)| want(v)) {
+                    for c in def.columns.iter().filter(|c| !c.hidden) {
+                        if is_right_dup(vis, &c.name) {
+                            continue;
+                        }
+                        let first_of_merge = merged.iter().find(|(n, l, ..)| n.eq_ignore_ascii_case(&c.name) && l.eq_ignore_ascii_case(vis));
+                        let e = match first_of_merge {
+                            Some(_) => merged_expr(&c.name).unwrap(),
+                            None => Expr::Column { table: Some(vis.clone()), name: c.name.clone() },
+                        };
+                        items.push(SelectItem::Expr(e, Some(c.name.clone())));
+                    }
+                }
+            } else {
+                items.push(it);
+            }
+        }
+        s.items = items;
+        let fix = |e: &Expr| -> Expr {
+            e.map(&mut |x| match x {
+                Expr::Column { table: None, name } => match merged_expr(&name) {
+                    Some(m) => m,
+                    None => Expr::Column { table: None, name },
+                },
+                other => other,
+            })
+        };
+        for it in &mut s.items {
+            if let SelectItem::Expr(e, alias) = it {
+                if alias.is_none() {
+                    if let Expr::Column { table: None, name } = e {
+                        *alias = Some(name.clone());
+                    }
+                }
+                *e = fix(e);
+            }
+        }
+        for j in &mut s.joins {
+            if let Some(e) = &mut j.on {
+                if !matches!(e, Expr::Lit(_)) {
+                    *e = fix(e);
+                }
+            }
+        }
+        if let Some(f) = &mut s.filter {
+            *f = fix(f);
+        }
+        if let Some(h) = &mut s.having {
+            *h = fix(h);
+        }
+        for g in &mut s.group_by {
+            *g = fix(g);
+        }
+        for (e, _) in &mut s.order_by {
+            *e = fix(e);
+        }
+        Ok(())
     }
 
     /// Lower an expression of a DML statement, whose subqueries may refer to the target table's columns.
@@ -921,7 +1150,30 @@ impl<'a> Planner<'a> {
         Ok(v)
     }
 
-    fn rewrite_outer(&self, s: &mut Select, mine: &[ColRef], outer: &[ColRef]) {
+    /// Make column `col`, which belongs to the enclosing query `s` levels out, available to the subquery
+    /// whose correlation list is `corr[i]`: every query in between passes it down as one of its own
+    /// outer values. Returns the parameter that stands for it inside that subquery.
+    fn lift_outer(&self, i: usize, s: usize, col: &Expr) -> Option<Expr> {
+        let entry = if i == s {
+            col.clone()
+        } else if i == 0 {
+            return None;
+        } else {
+            self.lift_outer(i - 1, s, col)?
+        };
+        let mut st = self.corr.borrow_mut();
+        let list = st.get_mut(i)?;
+        let k = match list.iter().position(|c| *c == entry) {
+            Some(k) => k,
+            None => {
+                list.push(entry);
+                list.len() - 1
+            }
+        };
+        Some(Expr::Param(OUTER_BASE + k))
+    }
+
+    fn rewrite_outer(&self, s: &mut Select, mine: &[ColRef], scopes: &[Vec<ColRef>]) {
         let resolves = |schema: &[ColRef], table: &Option<String>, name: &str| {
             schema.iter().any(|c| table.as_ref().map_or(true, |t| c.table.eq_ignore_ascii_case(t)) && c.name.eq_ignore_ascii_case(name))
         };
@@ -930,24 +1182,25 @@ impl<'a> Planner<'a> {
             e.map(&mut |x| match x {
                 Expr::Column { table, name } => {
                     let local = resolves(mine, &table, &name) || (table.is_none() && aliases.contains(&name.to_ascii_lowercase()));
-                    if local || !resolves(outer, &table, &name) {
+                    // the nearest enclosing query that has the column
+                    let found = if local { None } else { (0..scopes.len()).rev().find(|&k| resolves(&scopes[k], &table, &name)) };
+                    let Some(level) = found else {
                         return Expr::Column { table, name };
-                    }
+                    };
                     let col = Expr::Column { table, name };
-                    let mut st = self.corr.borrow_mut();
-                    match st.last_mut() {
-                        Some(top) => {
-                            let k = match top.iter().position(|c| *c == col) {
-                                Some(k) => k,
-                                None => {
-                                    top.push(col);
-                                    top.len() - 1
-                                }
-                            };
-                            Expr::Param(OUTER_BASE + k)
-                        }
-                        None => col,
+                    let nlists = self.corr.borrow().len();
+                    if nlists == 0 {
+                        return col;
                     }
+                    // one correlation list per enclosing scope, except in odd cases (views) where only the nearest scope is reachable
+                    let target = if nlists == scopes.len() {
+                        level
+                    } else if level == scopes.len() - 1 {
+                        nlists - 1
+                    } else {
+                        return col;
+                    };
+                    self.lift_outer(nlists - 1, target, &col).unwrap_or(col)
                 }
                 other => other,
             })
@@ -1053,6 +1306,22 @@ impl<'a> Planner<'a> {
     }
 
     fn plan_select_simple(&self, sel: &Select) -> Result<Planned> {
+        // window functions next to aggregates / GROUP BY: aggregate in a derived table, window over its rows
+        let raw_win = |e: &Expr| {
+            let mut f = false;
+            e.walk(&mut |x| f |= matches!(x, Expr::Window(_)));
+            f
+        };
+        let item_win = sel.items.iter().any(|i| matches!(i, SelectItem::Expr(e, _) if raw_win(e))) || sel.order_by.iter().any(|(e, _)| raw_win(e));
+        let agg_here = sel.items.iter().any(|i| matches!(i, SelectItem::Expr(e, _) if e.contains_aggregate()))
+            || sel.having.as_ref().is_some_and(|h| h.contains_aggregate())
+            || sel.order_by.iter().any(|(e, _)| e.contains_aggregate())
+            || !sel.group_by.is_empty()
+            || sel.having.is_some();
+        if item_win && agg_here {
+            let rewritten = windows_over_groups(sel)?;
+            return self.plan_select_simple(&rewritten);
+        }
         let mut lowered = self.lower_select(sel)?;
         let mut from_plan = self.plan_from(&lowered)?;
         let mut in_schema = from_plan.schema.clone();
@@ -1143,12 +1412,20 @@ impl<'a> Planner<'a> {
     /// operator that computes them on top of the FROM plan.
     fn apply_windows(&self, sel: &mut Select, plan: &mut Plan, in_schema: &mut Vec<ColRef>) -> Result<()> {
         let base = in_schema.clone();
+        let sel_windows = sel.windows.clone();
+        let mut werr: Option<Error> = None;
         let mut found: Vec<WindowCall> = Vec::new();
         {
             let mut sub = |e: &Expr| -> Expr {
                 e.map(&mut |x| match x {
                     Expr::Window(w) => {
-                        found.push(*w);
+                        match resolve_window(*w, &sel_windows) {
+                            Ok(w) => found.push(w),
+                            Err(e) => {
+                                werr.get_or_insert(e);
+                                found.push(WindowCall { name: String::new(), args: vec![], star: false, base: None, partition: vec![], order: vec![], frame: None });
+                            }
+                        }
                         Expr::Column { table: None, name: format!("$w{}", found.len() - 1) }
                     }
                     other => other,
@@ -1168,6 +1445,9 @@ impl<'a> Planner<'a> {
                 *e = sub(e);
             }
         }
+        if let Some(e) = werr {
+            return Err(e);
+        }
         let mut specs: Vec<WinSpec> = Vec::new();
         for w in &found {
             let nested = |e: &Expr| {
@@ -1183,7 +1463,24 @@ impl<'a> Planner<'a> {
             for (e, d) in &w.order {
                 order.push((bind(e, &base)?, *d));
             }
-            let spec = WinSpec { name: w.name.clone(), args: bind_all(&w.args)?, star: w.star, partition: bind_all(&w.partition)?, order };
+            let frame = match &w.frame {
+                Some(fr) => {
+                    let mut err = None;
+                    let nf = fr.map_bounds(&mut |x| match bind(x, &base) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            err.get_or_insert(e);
+                            x.clone()
+                        }
+                    });
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    Some(nf)
+                }
+                None => None,
+            };
+            let spec = WinSpec { name: w.name.clone(), args: bind_all(&w.args)?, star: w.star, partition: bind_all(&w.partition)?, order, frame };
             validate_window(&spec)?;
             specs.push(spec);
         }
@@ -1848,11 +2145,159 @@ pub fn inline_tables(plan: &mut Plan, rows: &std::collections::HashMap<String, A
     }
 }
 
+/// Does the SELECT (any part of a compound, FROM items and FROM-subqueries) read the table `name`?
+fn select_refs_table(sel: &Select, name: &str) -> bool {
+    let tref = |t: &TableRef| match &t.subquery {
+        Some(s) => select_refs_table(s, name),
+        None => t.name.eq_ignore_ascii_case(name),
+    };
+    sel.from.iter().chain(sel.joins.iter().map(|j| &j.table)).any(tref) || sel.compound.iter().any(|(_, s)| select_refs_table(s, name))
+}
+
+/// Replace group expressions and aggregate calls by columns of the derived table that computes them.
+fn subst_groups(e: &Expr, groups: &[Expr], aggs: &mut Vec<Expr>) -> Result<Expr> {
+    if let Some(i) = groups.iter().position(|g| g == e) {
+        return Ok(Expr::Column { table: None, name: format!("$g{i}") });
+    }
+    if e.is_aggregate_call() {
+        if let Expr::Func { args, .. } = e {
+            if args.iter().any(|a| a.contains_aggregate()) {
+                return Err(Error::Sql("misuse of aggregate function: aggregates cannot be nested".into()));
+            }
+        }
+        let j = match aggs.iter().position(|a| a == e) {
+            Some(j) => j,
+            None => {
+                aggs.push(e.clone());
+                aggs.len() - 1
+            }
+        };
+        return Ok(Expr::Column { table: None, name: format!("$a{j}") });
+    }
+    match e {
+        Expr::Column { .. } | Expr::Lit(_) | Expr::Param(_) | Expr::Slot(_) => Ok(e.clone()),
+        other => other.try_map_children(&mut |c| subst_groups(c, groups, aggs)),
+    }
+}
+
+/// `SELECT ..window.. FROM t GROUP BY g` becomes
+/// `SELECT ..window.. FROM (SELECT g AS $g0, SUM(x) AS $a0 FROM t GROUP BY g)`.
+fn windows_over_groups(sel: &Select) -> Result<Select> {
+    if sel.items.iter().any(|i| !matches!(i, SelectItem::Expr(..))) {
+        return Err(Error::Sql("SELECT * is not supported together with aggregates / GROUP BY".into()));
+    }
+    let item_expr = |k: usize| match sel.items.get(k) {
+        Some(SelectItem::Expr(e, _)) => Some(e.clone()),
+        _ => None,
+    };
+    let mut groups: Vec<Expr> = Vec::new();
+    for g in &sel.group_by {
+        let e = match g {
+            Expr::Lit(Value::Int(n)) if *n >= 1 => item_expr(*n as usize - 1).ok_or_else(|| Error::Sql(format!("GROUP BY term out of range - should be between 1 and {}", sel.items.len())))?,
+            Expr::Column { table: None, name } => sel
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    SelectItem::Expr(e, Some(a)) if a.eq_ignore_ascii_case(name) && !matches!(e, Expr::Column { name: n, .. } if n.eq_ignore_ascii_case(name)) => Some(e.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| g.clone()),
+            other => other.clone(),
+        };
+        if e.contains_aggregate() {
+            return Err(Error::Sql("aggregate functions are not allowed in the GROUP BY clause".into()));
+        }
+        let mut has_win = false;
+        e.walk(&mut |x| has_win |= matches!(x, Expr::Window(_)));
+        if has_win {
+            return Err(Error::Sql("misuse of window function: not allowed in GROUP BY".into()));
+        }
+        if !groups.contains(&e) {
+            groups.push(e);
+        }
+    }
+    let mut aggs: Vec<Expr> = Vec::new();
+    let mut outer = sel.clone();
+    for it in outer.items.iter_mut() {
+        if let SelectItem::Expr(e, alias) = it {
+            if alias.is_none() && !matches!(e, Expr::Column { .. }) {
+                *alias = Some(fmt_expr(e, &[]));
+            }
+            *e = subst_groups(e, &groups, &mut aggs)?;
+        }
+    }
+    for (e, _) in outer.order_by.iter_mut() {
+        *e = subst_groups(e, &groups, &mut aggs)?;
+    }
+    for w in outer.windows.iter_mut() {
+        for e in w.partition.iter_mut() {
+            *e = subst_groups(e, &groups, &mut aggs)?;
+        }
+        for (e, _) in w.order.iter_mut() {
+            *e = subst_groups(e, &groups, &mut aggs)?;
+        }
+    }
+    let mut inner_items: Vec<SelectItem> = groups.iter().enumerate().map(|(i, g)| SelectItem::Expr(g.clone(), Some(format!("$g{i}")))).collect();
+    inner_items.extend(aggs.iter().enumerate().map(|(j, a)| SelectItem::Expr(a.clone(), Some(format!("$a{j}")))));
+    if inner_items.is_empty() {
+        inner_items.push(SelectItem::Expr(Expr::Lit(Value::Int(1)), Some("$one".into())));
+    }
+    let inner = Select { items: inner_items, from: sel.from.clone(), joins: sel.joins.clone(), filter: sel.filter.clone(), group_by: groups, having: sel.having.clone(), ..Default::default() };
+    outer.from = Some(TableRef { name: String::new(), alias: Some("$g".into()), subquery: Some(Box::new(inner)) });
+    outer.joins.clear();
+    outer.filter = None;
+    outer.group_by.clear();
+    outer.having = None;
+    Ok(outer)
+}
+
+/// Fill in a window call from the named window it refers to (`OVER w`, `OVER (w ORDER BY ...)`).
+fn resolve_window(mut w: WindowCall, defs: &[WindowDef]) -> Result<WindowCall> {
+    let mut depth = 0;
+    let mut next = w.base.take();
+    while let Some(name) = next {
+        depth += 1;
+        if depth > 16 {
+            return Err(Error::Sql("circular window definition".into()));
+        }
+        let d = defs.iter().find(|d| d.name.eq_ignore_ascii_case(&name)).ok_or_else(|| Error::Sql(format!("no such window: {name}")))?;
+        if !d.partition.is_empty() {
+            if !w.partition.is_empty() {
+                return Err(Error::Sql(format!("cannot override PARTITION BY clause of window {name}")));
+            }
+            w.partition = d.partition.clone();
+        }
+        if !d.order.is_empty() {
+            if !w.order.is_empty() {
+                return Err(Error::Sql(format!("cannot override ORDER BY clause of window {name}")));
+            }
+            w.order = d.order.clone();
+        }
+        if d.frame.is_some() {
+            if w.frame.is_some() {
+                return Err(Error::Sql(format!("cannot override frame specification of window {name}")));
+            }
+            w.frame = d.frame.clone();
+        }
+        next = d.base.clone();
+    }
+    Ok(w)
+}
+
 fn validate_window(s: &WinSpec) -> Result<()> {
+    if let Some(fr) = &s.frame {
+        if fr.unit == FrameUnit::Range && s.order.len() != 1 && fr.bound_exprs().next().is_some() {
+            return Err(Error::Sql("a RANGE frame with an offset needs exactly one ORDER BY term".into()));
+        }
+        if fr.unit == FrameUnit::Groups && s.order.is_empty() {
+            return Err(Error::Sql("GROUPS frames need an ORDER BY".into()));
+        }
+    }
     let n = s.args.len();
     let ok = match s.name.as_str() {
         "row_number" | "rank" | "dense_rank" | "percent_rank" | "cume_dist" => n == 0 && !s.star,
         "ntile" | "first_value" | "last_value" => n == 1 && !s.star,
+        "nth_value" => n == 2 && !s.star,
         "lag" | "lead" => (1..=3).contains(&n) && !s.star,
         "count" => s.star || n == 1,
         "sum" | "avg" | "min" | "max" => n == 1 && !s.star,

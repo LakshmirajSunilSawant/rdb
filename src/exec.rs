@@ -660,6 +660,124 @@ fn cmp_order_keys(a: &[Value], b: &[Value], order: &[(Expr, bool)]) -> std::cmp:
     std::cmp::Ordering::Equal
 }
 
+/// Positions `[lo, hi)` of the frame of every row of one sorted partition.
+fn frame_ranges(fr: &crate::ast::Frame, spec: &WinSpec, idxs: &[usize], okeys: &[Vec<Value>], peer_start: &[usize], peer_end: &[usize], params: &[Value]) -> Result<Vec<(usize, usize)>> {
+    let len = idxs.len();
+    // offsets: whole numbers for ROWS / GROUPS, any non-negative number for RANGE
+    let offset = |b: &crate::ast::FrameBound| -> Result<f64> {
+        let e = match b {
+            crate::ast::FrameBound::Preceding(e) | crate::ast::FrameBound::Following(e) => e,
+            _ => return Ok(0.0),
+        };
+        let v = eval(e, &[], params)?;
+        let x = match (&v, fr.unit) {
+            (Value::Int(n), _) => *n as f64,
+            (Value::Real(r), crate::ast::FrameUnit::Range) => *r,
+            _ => return Err(Error::Sql("frame offset must be a non-negative integer".into())),
+        };
+        if x < 0.0 || x.is_nan() {
+            return Err(Error::Sql("frame offset must be a non-negative integer".into()));
+        }
+        Ok(x)
+    };
+    let (so, eo) = (offset(&fr.start)?, offset(&fr.end)?);
+    let mut out = Vec::with_capacity(len);
+    // peer groups (for GROUPS frames)
+    let mut gid = vec![0usize; len];
+    let mut gstart: Vec<usize> = Vec::new();
+    let mut gend: Vec<usize> = Vec::new();
+    if fr.unit == crate::ast::FrameUnit::Groups {
+        for j in 0..len {
+            if j == 0 || peer_start[j] == j {
+                gstart.push(j);
+                gend.push(peer_end[j]);
+            }
+            gid[j] = gstart.len() - 1;
+        }
+    }
+    // numeric sort key for RANGE with offsets (NULLs sort first ascending, last descending)
+    let mut skeys: Vec<f64> = Vec::new();
+    let mut knull: Vec<bool> = Vec::new();
+    let has_off = fr.bound_exprs().next().is_some();
+    if fr.unit == crate::ast::FrameUnit::Range && has_off {
+        let desc = spec.order[0].1;
+        for j in 0..len {
+            let v = &okeys[idxs[j]][0];
+            let (k, isnull) = match v {
+                Value::Null => (if desc { f64::INFINITY } else { f64::NEG_INFINITY }, true),
+                Value::Int(n) => (*n as f64, false),
+                Value::Real(r) => (*r, false),
+                _ => return Err(Error::Sql("a RANGE frame with an offset needs a numeric ORDER BY term".into())),
+            };
+            skeys.push(if isnull || !desc { k } else { -k });
+            knull.push(isnull);
+        }
+    }
+    for j in 0..len {
+        let lo = match (&fr.start, fr.unit) {
+            (crate::ast::FrameBound::UnboundedPreceding, _) => 0,
+            (crate::ast::FrameBound::CurrentRow, crate::ast::FrameUnit::Rows) => j,
+            (crate::ast::FrameBound::CurrentRow, _) => peer_start[j],
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Rows) => j.saturating_sub(so as usize),
+            (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Rows) => (j as f64 + so).min(len as f64) as usize,
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Groups) => gstart[gid[j].saturating_sub(so as usize)],
+            (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Groups) => {
+                let g = gid[j] as f64 + so;
+                if g >= gstart.len() as f64 {
+                    len
+                } else {
+                    gstart[g as usize]
+                }
+            }
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Range) | (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Range) => {
+                if knull[j] {
+                    peer_start[j]
+                } else {
+                    let d = if matches!(fr.start, crate::ast::FrameBound::Preceding(_)) { -so } else { so };
+                    let target = skeys[j] + d;
+                    skeys.partition_point(|x| *x < target)
+                }
+            }
+            (crate::ast::FrameBound::UnboundedFollowing, _) => len,
+        };
+        let hi = match (&fr.end, fr.unit) {
+            (crate::ast::FrameBound::UnboundedFollowing, _) => len,
+            (crate::ast::FrameBound::CurrentRow, crate::ast::FrameUnit::Rows) => j + 1,
+            (crate::ast::FrameBound::CurrentRow, _) => peer_end[j] + 1,
+            (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Rows) => (j as f64 + eo + 1.0).min(len as f64) as usize,
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Rows) => (j + 1).saturating_sub(eo as usize),
+            (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Groups) => {
+                let g = gid[j] as f64 + eo;
+                if g >= gstart.len() as f64 {
+                    len
+                } else {
+                    gend[g as usize] + 1
+                }
+            }
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Groups) => {
+                if (gid[j] as f64) < eo {
+                    0
+                } else {
+                    gend[gid[j] - eo as usize] + 1
+                }
+            }
+            (crate::ast::FrameBound::Preceding(_), crate::ast::FrameUnit::Range) | (crate::ast::FrameBound::Following(_), crate::ast::FrameUnit::Range) => {
+                if knull[j] {
+                    peer_end[j] + 1
+                } else {
+                    let d = if matches!(fr.end, crate::ast::FrameBound::Preceding(_)) { -eo } else { eo };
+                    let target = skeys[j] + d;
+                    skeys.partition_point(|x| *x <= target)
+                }
+            }
+            (crate::ast::FrameBound::UnboundedPreceding, _) => 0,
+        };
+        out.push((lo, hi));
+    }
+    Ok(out)
+}
+
+
 /// One value per input row for a window function (rows keep their input order).
 fn window_column(spec: &WinSpec, rows: &[Row], params: &[Value]) -> Result<Vec<Value>> {
     let n = rows.len();
@@ -709,6 +827,46 @@ fn window_column(spec: &WinSpec, rows: &[Row], params: &[Value]) -> Result<Vec<V
         let mut peer_end = vec![len.saturating_sub(1); len];
         for j in (0..len.saturating_sub(1)).rev() {
             peer_end[j] = if peer_start[j + 1] == peer_start[j] { peer_end[j + 1] } else { j };
+        }
+        // explicit frame: [lo, hi) positions in the sorted partition for every row
+        let frames: Option<Vec<(usize, usize)>> = match &spec.frame {
+            Some(fr) => Some(frame_ranges(fr, spec, &idxs, &okeys, &peer_start, &peer_end, params)?),
+            None => None,
+        };
+        let frame_of = |j: usize| -> (usize, usize) {
+            match &frames {
+                Some(f) => f[j],
+                None => (0, if ordered { peer_end[j] + 1 } else { len }),
+            }
+        };
+        if is_agg && frames.is_some() {
+            let aggs = std::slice::from_ref(&agg_spec);
+            let mut g = new_group(Vec::new(), aggs);
+            let mut cur: Option<(usize, usize)> = None;
+            for j in 0..len {
+                let (lo, hi) = frame_of(j);
+                let v = if lo >= hi {
+                    finish_group(new_group(Vec::new(), aggs)).swap_remove(0)
+                } else {
+                    match cur {
+                        Some((clo, chi)) if clo == lo && hi >= chi => {
+                            for &i in &idxs[chi..hi] {
+                                update_group(&mut g, aggs, &rows[i], params)?;
+                            }
+                        }
+                        _ => {
+                            g = new_group(Vec::new(), aggs);
+                            for &i in &idxs[lo..hi] {
+                                update_group(&mut g, aggs, &rows[i], params)?;
+                            }
+                        }
+                    }
+                    cur = Some((lo, hi));
+                    finish_group(g.clone()).swap_remove(0)
+                };
+                out[idxs[j]] = v;
+            }
+            continue;
         }
         if is_agg {
             let aggs = std::slice::from_ref(&agg_spec);
@@ -777,10 +935,23 @@ fn window_column(spec: &WinSpec, rows: &[Row], params: &[Value]) -> Result<Vec<V
                         },
                     }
                 }
-                "first_value" => eval(&spec.args[0], &rows[idxs[0]], params)?,
+                "first_value" => {
+                    let (lo, hi) = frame_of(j);
+                    if lo < hi { eval(&spec.args[0], &rows[idxs[lo]], params)? } else { Value::Null }
+                }
                 "last_value" => {
-                    let last = if ordered { peer_end[j] } else { len - 1 };
-                    eval(&spec.args[0], &rows[idxs[last]], params)?
+                    let (lo, hi) = frame_of(j);
+                    if lo < hi { eval(&spec.args[0], &rows[idxs[hi - 1]], params)? } else { Value::Null }
+                }
+                "nth_value" => {
+                    let (lo, hi) = frame_of(j);
+                    match eval(&spec.args[1], &rows[i], params)? {
+                        Value::Int(k) if k >= 1 => {
+                            let pos = lo + (k as usize - 1);
+                            if pos < hi { eval(&spec.args[0], &rows[idxs[pos]], params)? } else { Value::Null }
+                        }
+                        _ => return Err(Error::Sql("argument of nth_value must be a positive integer".into())),
+                    }
                 }
                 other => return Err(Error::Sql(format!("no such window function: {other}"))),
             };

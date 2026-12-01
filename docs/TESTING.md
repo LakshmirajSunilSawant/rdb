@@ -10,8 +10,10 @@ SQLite is the most widely deployed SQL engine and its behaviour on the subset rd
 rdb never has to guess what `NULL NOT IN (...)` or `0.1 + 0.2` should print; it has to agree with SQLite.
 
 **The corpus** (`tests/corpus/`). `make_corpus.py` builds a few hundred SQL statements per feature area (core SQL,
-joins / aggregates / indexes, subqueries and set operations, and a newer stage for CTEs, views, outer joins, window
-functions, correlated subqueries, `INSERT OR REPLACE`, `ALTER TABLE`). It runs them in Python's `sqlite3` and records
+joins / aggregates / indexes, subqueries and set operations, and two newer stages: CTEs, views, outer joins, window
+functions, correlated subqueries, `INSERT OR REPLACE`, `ALTER TABLE`; then `USING` / `NATURAL` joins, `INSERT OR FAIL`
+and `ROLLBACK`, `ALTER` rename and drop, window frames and named windows, windows with `GROUP BY`, recursive CTEs,
+multi-level correlation: 2,328 statements in all). It runs them in Python's `sqlite3` and records
 the results as `.expected` files, which are committed. `cargo test --test corpus` replays every statement through rdb
 and fails on any difference, including *which* statements must be errors. The recorded answers make the test
 deterministic and reproducible without SQLite installed.
@@ -65,6 +67,9 @@ anomaly of snapshot isolation) really does occur.
 * With the first design of the page-cache lock, two concurrent readers were 7x slower than one (profiling).
 * The integrity check stopped at the first damaged page; it now reports every one (a regression test corrupts
   several pages).
+* `INSERT .. SELECT` from a CTE, view or derived table read an unresolved placeholder table and failed with a
+  "corruption" error: the insert path substituted subquery values but never replaced the placeholder scans (found
+  by the recursive-CTE corpus cases).
 * The crash harness had a model gap for autocommit statements that were in doubt at the crash, and the
   process-kill test assumed the first `CREATE TABLE` always committed before a kill. Both were tests that were
   too strict, not engine bugs; they were fixed by tightening the model (a table may be missing only if nothing was
@@ -78,6 +83,9 @@ anomaly of snapshot isolation) really does occur.
   speed varies several-fold between runs; see the README for how that is handled.
 * **Semantics outside the corpus.** The fuzzer only generates queries inside the semantics both engines share.
   Behaviour SQLite does not have (rdb's strict types, for instance) is covered by rdb's own tests instead.
+* **Where rdb deliberately differs from SQLite** and the corpus therefore leaves the case out: a window frame without
+  `ORDER BY` (the row order is undefined), `RANGE` offsets over a text key, and non-grouped columns in an aggregate
+  query (SQLite allows them, rdb rejects them).
 * **Unsupported features** fail with a clear error and are listed in the README; the tests assert the errors.
 
 ## Reproducing

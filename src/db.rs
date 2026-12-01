@@ -797,15 +797,30 @@ impl Connection {
                 Ok(res)
             }
             Err(e) => {
+                let is_constraint = matches!(e, Error::Constraint(_));
+                let keep_partial = is_constraint && matches!(c, Compiled::Insert { conflict: Conflict::Fail, .. });
+                let rollback_txn = is_constraint && matches!(c, Compiled::Insert { conflict: Conflict::Rollback, .. });
                 {
                     let mut p = self.sh.pager.lock().unwrap();
-                    let _ = p.rollback_stmt();
+                    if keep_partial {
+                        p.end_stmt();
+                    } else {
+                        let _ = p.rollback_stmt();
+                    }
                     if is_ddl {
                         let _ = self.sh.reload_catalog(&mut p);
                     }
                 }
                 let fatal = matches!(e, Error::Conflict(_) | Error::Corruption(_) | Error::Io(_));
-                if auto || fatal {
+                if keep_partial && auto && !fatal {
+                    // INSERT OR FAIL in autocommit: the rows inserted before the failure are committed
+                    if let Some(tx) = self.tx.take() {
+                        self.sh.unregister_snap(tx.snap);
+                        if let Some(w) = tx.writer {
+                            let _ = self.sh.commit_writer(w);
+                        }
+                    }
+                } else if (auto && !keep_partial) || fatal || rollback_txn {
                     let _ = self.rollback_active();
                 }
                 Err(e)
@@ -824,6 +839,7 @@ impl Connection {
                     let mut p = src.clone();
                     if !subs.is_empty() {
                         map_plan_exprs(&mut p, &mut |e| subst(e, &vals));
+                        inline_tables(&mut p, &table_rows(subs, &vals));
                     }
                     value_rows = exec::run(&p, &cx)?; // fully materialised first, so INSERT INTO t SELECT .. FROM t is safe
                 } else {
@@ -849,7 +865,7 @@ impl Connection {
                     let known_new = row.1;
                     let mut p = sh.pager.lock().unwrap();
                     match conflict {
-                        Conflict::Abort => {
+                        Conflict::Abort | Conflict::Fail | Conflict::Rollback => {
                             insert_row(&mut p, table, indexes, &row.0, &ctx, known_new)?;
                         }
                         Conflict::Ignore => match insert_row(&mut p, table, indexes, &row.0, &ctx, known_new) {
@@ -1085,6 +1101,56 @@ impl Connection {
                 // statistics were gathered for the old column list
                 Catalog::remove(&mut p, b'S', &t.name)?;
             }
+            Stmt::AlterRenameTable { table, new_name } => {
+                let t = cat.table(table)?;
+                let key = new_name.to_ascii_lowercase();
+                if cat.tables.contains_key(&key) || cat.views.contains_key(&key) || cat.indexes.contains_key(&key) {
+                    return Err(Error::Sql(format!("there is already a table, view or index named {new_name}")));
+                }
+                let mut nt = (*t).clone();
+                nt.name = new_name.clone();
+                Catalog::save_table(&mut p, &nt)?;
+                for idx in cat.indexes_of(&t.name) {
+                    let mut ni = (*idx).clone();
+                    ni.table = new_name.clone();
+                    Catalog::save_index(&mut p, &ni)?;
+                }
+                Catalog::remove(&mut p, b'T', &t.name)?;
+                Catalog::remove(&mut p, b'S', &t.name)?;
+            }
+            Stmt::AlterRenameColumn { table, old, new } => {
+                let t = cat.table(table)?;
+                let i = t.visible_columns().find(|(_, c)| c.name.eq_ignore_ascii_case(old)).map(|(i, _)| i).ok_or_else(|| Error::Sql(format!("no such column: \"{old}\"")))?;
+                if t.columns.iter().any(|c| c.name.eq_ignore_ascii_case(new)) && !old.eq_ignore_ascii_case(new) {
+                    return Err(Error::Sql(format!("duplicate column name: {new}")));
+                }
+                let mut nt = (*t).clone();
+                nt.columns[i].name = new.clone();
+                Catalog::save_table(&mut p, &nt)?;
+                Catalog::remove(&mut p, b'S', &t.name)?;
+            }
+            Stmt::AlterDropColumn { table, column } => {
+                let t = cat.table(table)?;
+                let i = t.visible_columns().find(|(_, c)| c.name.eq_ignore_ascii_case(column)).map(|(i, _)| i).ok_or_else(|| Error::Sql(format!("no such column: \"{column}\"")))?;
+                if t.pk.contains(&i) {
+                    return Err(Error::Sql(format!("cannot drop PRIMARY KEY column: \"{column}\"")));
+                }
+                if cat.indexes_of(&t.name).iter().any(|ix| ix.columns.contains(&i)) {
+                    return Err(Error::Sql(format!("error in table {}: cannot drop column \"{column}\": it is used by an index", t.name)));
+                }
+                if t.visible_columns().count() == 1 {
+                    return Err(Error::Sql(format!("cannot drop column \"{column}\": no other columns exist")));
+                }
+                // The stored rows keep their old width: the column becomes a hidden placeholder.
+                let mut nt = (*t).clone();
+                let c = &mut nt.columns[i];
+                c.name = format!("$dropped{i}");
+                c.hidden = true;
+                c.not_null = false;
+                c.default = None;
+                Catalog::save_table(&mut p, &nt)?;
+                Catalog::remove(&mut p, b'S', &t.name)?;
+            }
             Stmt::DropView { name, if_exists } => {
                 let Some(v) = cat.views.get(&name.to_ascii_lowercase()).cloned() else {
                     if *if_exists {
@@ -1258,6 +1324,11 @@ fn resolve_subs(sh: &Arc<Shared>, subs: &[SubPlan], cx: &Cx) -> Result<Vec<SubVa
             map_plan_exprs(&mut p, &mut |e| subst(e, &vals));
             inline_tables(&mut p, &table_rows(subs, &vals));
         }
+        if let Some(rec) = &s.rec {
+            let rows = run_recursive(rec, p, subs, &vals, cx)?;
+            vals.push(SubVal::Table(Arc::new(rows)));
+            continue;
+        }
         if s.corr {
             let (run, ck) = make_runner(sh, p, s.kind, cx.params, cx.tx);
             vals.push(SubVal::Corr(run, ck));
@@ -1272,6 +1343,40 @@ fn resolve_subs(sh: &Arc<Shared>, subs: &[SubPlan], cx: &Cx) -> Result<Vec<SubVa
         });
     }
     Ok(vals)
+}
+
+/// Evaluate `anchor UNION [ALL] step`: run the step on the rows of the previous round until it yields nothing.
+fn run_recursive(rec: &crate::plan::RecInfo, anchor: Plan, subs: &[SubPlan], vals: &[SubVal], cx: &Cx) -> Result<Vec<Vec<Value>>> {
+    const MAX_ROWS: usize = 5_000_000;
+    const MAX_ROUNDS: usize = 100_000;
+    let mut rounds = 0usize;
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    let keep = |rows: Vec<Vec<Value>>, seen: &mut HashSet<Vec<u8>>| -> Vec<Vec<Value>> {
+        if !rec.distinct {
+            return rows;
+        }
+        rows.into_iter().filter(|r| seen.insert(encode_key(r))).collect()
+    };
+    let mut all = keep(exec::run(&anchor, cx)?, &mut seen);
+    let cap = rec.cap.unwrap_or(usize::MAX);
+    let mut frontier = all.clone();
+    let base = table_rows(subs, vals);
+    while !frontier.is_empty() && all.len() < cap {
+        let mut p = rec.step.clone();
+        map_plan_exprs(&mut p, &mut |e| subst(e, vals));
+        let mut tables = base.clone();
+        tables.insert(rec.work.clone(), Arc::new(std::mem::take(&mut frontier)));
+        inline_tables(&mut p, &tables);
+        let next = keep(exec::run(&p, cx)?, &mut seen);
+        all.extend(next.iter().cloned());
+        rounds += 1;
+        if rec.cap.is_none() && (all.len() > MAX_ROWS || rounds > MAX_ROUNDS) {
+            return Err(Error::Sql(format!("recursive CTE did not finish within {MAX_ROUNDS} rounds / {MAX_ROWS} rows (does it terminate?)")));
+        }
+        frontier = next;
+    }
+    all.truncate(cap);
+    Ok(all)
 }
 
 /// Replace lowered subquery references by their results.
