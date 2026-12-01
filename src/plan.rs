@@ -2220,8 +2220,11 @@ fn windows_over_groups(sel: &Select) -> Result<Select> {
     let mut outer = sel.clone();
     for it in outer.items.iter_mut() {
         if let SelectItem::Expr(e, alias) = it {
-            if alias.is_none() && !matches!(e, Expr::Column { .. }) {
-                *alias = Some(fmt_expr(e, &[]));
+            if alias.is_none() {
+                *alias = Some(match &*e {
+                    Expr::Column { name, .. } => name.clone(),
+                    other => fmt_expr(other, &[]),
+                });
             }
             *e = subst_groups(e, &groups, &mut aggs)?;
         }
