@@ -309,6 +309,151 @@ impl Gen {
         format!("SELECT id, a FROM t1 WHERE {cond}{extra} ORDER BY 1, 2{}", self.limit())
     }
 
+    // ---- newer syntax: USING / NATURAL, outer joins, window frames, windows over groups, recursive CTEs, deep correlation
+
+    /// `t1 [NATURAL] JOIN t2 [USING (id)]`, RIGHT / FULL joins, with every selected column in ORDER BY
+    fn select_join_new(&mut self) -> String {
+        match self.r.below(4) {
+            0 => {
+                let kind = self.pick(&["JOIN", "LEFT JOIN"]);
+                let wh = if self.chance(50) { format!(" WHERE t2.x > {}", self.int(0, 20)) } else { String::new() };
+                format!("SELECT * FROM t1 {kind} t2 USING (id){wh} ORDER BY 1, 2, 3, 4, 5, 6, 7, 8{}", self.limit())
+            }
+            1 => {
+                let kind = self.pick(&["NATURAL JOIN", "NATURAL LEFT JOIN"]);
+                format!("SELECT id, a, x FROM t1 {kind} t2 ORDER BY 1, 2, 3{}", self.limit())
+            }
+            2 => {
+                let kind = self.pick(&["RIGHT JOIN", "FULL JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN"]);
+                let extra = if self.chance(40) { format!(" AND t1.a < {}", self.int(5, 30)) } else { String::new() };
+                format!("SELECT t1.id, t1.a, t2.id, t2.x FROM t1 {kind} t2 ON t2.fk = t1.id{extra} ORDER BY 1, 2, 3, 4{}", self.limit())
+            }
+            _ => {
+                let kind = self.pick(&["JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
+                format!("SELECT k, v, w, x FROM t3 {kind} t2 ON t3.k = t2.x USING_PLACEHOLDER ORDER BY 1, 2, 3, 4{}", self.limit()).replace(" USING_PLACEHOLDER", &format!(" AND t2.id < {}", self.int(100, 700)))
+            }
+        }
+    }
+
+    /// aggregate / value window functions with explicit frames and named windows
+    fn select_window(&mut self) -> String {
+        let func = match self.r.below(9) {
+            0 => "COUNT(*)",
+            1 => "COUNT(a)",
+            2 => "SUM(a)",
+            3 => "MIN(a)",
+            4 => "MAX(id)",
+            5 => "SUM(id)",
+            6 => "FIRST_VALUE(id)",
+            7 => "LAST_VALUE(id)",
+            _ => "NTH_VALUE(id, 2)",
+        };
+        let n1 = self.int(0, 4);
+        let n2 = self.int(0, 4);
+        let kind = self.r.below(3);
+        let (unit, order) = match kind {
+            0 => ("ROWS", "id"),
+            1 => ("RANGE", "a"),
+            _ => ("GROUPS", "a"),
+        };
+        // RANGE with an offset needs a numeric key; frame bounds in a legal order
+        let starts = ["UNBOUNDED PRECEDING".to_string(), format!("{n1} PRECEDING"), "CURRENT ROW".to_string()];
+        let ends = ["CURRENT ROW".to_string(), format!("{n2} FOLLOWING"), "UNBOUNDED FOLLOWING".to_string()];
+        let si = self.r.below(3) as usize;
+        let mut ei = self.r.below(3) as usize;
+        if si == 2 && ei == 0 {
+            ei = 1;
+        }
+        let frame = format!("{unit} BETWEEN {} AND {}", starts[si], ends[ei]);
+        // value functions on a tied ORDER BY key are not deterministic, so they only use the unique key
+        let value_fn = func.starts_with("FIRST_VALUE") || func.starts_with("LAST_VALUE") || func.starts_with("NTH_VALUE");
+        let order = if value_fn || func.contains("(*)") && false { "id" } else { order };
+        let (unit_ok, frame) = if value_fn && kind != 0 { (true, format!("ROWS BETWEEN {} AND {}", starts[si], ends[ei])) } else { (true, frame) };
+        let _ = unit_ok;
+        let part = match self.r.below(3) {
+            0 => String::new(),
+            1 => "PARTITION BY d ".to_string(),
+            _ => "PARTITION BY a % 3 ".to_string(),
+        };
+        let wh = if self.chance(50) { format!(" WHERE id < {}", self.int(20, 320)) } else { String::new() };
+        if self.chance(30) {
+            format!("SELECT id, {func} OVER w FROM t1{wh} WINDOW w AS ({part}ORDER BY {order} {frame}) ORDER BY 1{}", self.limit())
+        } else {
+            format!("SELECT id, {func} OVER ({part}ORDER BY {order} {frame}) FROM t1{wh} ORDER BY 1{}", self.limit())
+        }
+    }
+
+    /// ranking / running windows over the rows of a GROUP BY
+    fn select_window_group(&mut self) -> String {
+        let (t, g, v) = match self.r.below(3) {
+            0 => ("t1", "a", "d"),
+            1 => ("t2", "x", "fk"),
+            _ => ("t3", "k", "v"),
+        };
+        let win = match self.r.below(6) {
+            0 => format!("RANK() OVER (ORDER BY COUNT(*) DESC, {g})"),
+            1 => format!("DENSE_RANK() OVER (ORDER BY COUNT(*), {g})"),
+            2 => format!("SUM(COUNT(*)) OVER (ORDER BY {g})"),
+            3 => format!("COUNT(*) * 100.0 / SUM(COUNT(*)) OVER ()"),
+            4 => format!("LAG(SUM({v})) OVER (ORDER BY {g})"),
+            _ => format!("ROW_NUMBER() OVER (ORDER BY {g} DESC)"),
+        };
+        let wh = if self.chance(40) { format!(" WHERE {v} IS NOT NULL") } else { String::new() };
+        let having = if self.chance(25) { format!(" HAVING COUNT(*) > {}", self.int(0, 6)) } else { String::new() };
+        format!("SELECT {g}, COUNT(*), SUM({v}), {win} FROM {t}{wh} GROUP BY {g}{having} ORDER BY 1{}", self.limit())
+    }
+
+    /// recursive CTEs: counters, UNION fixed points, joined to a table
+    fn select_recursive(&mut self) -> String {
+        let start = self.int(0, 5);
+        let step = self.int(1, 4);
+        let end = self.int(5, 40);
+        match self.r.below(5) {
+            0 => format!("WITH RECURSIVE c(x) AS (SELECT {start} UNION ALL SELECT x + {step} FROM c WHERE x < {end}) SELECT x FROM c ORDER BY 1"),
+            1 => format!("WITH RECURSIVE c(x) AS (SELECT {start} UNION SELECT (x * {}) % {} FROM c) SELECT x FROM c ORDER BY 1", self.int(2, 7), self.int(5, 30)),
+            2 => format!("WITH RECURSIVE c(x) AS (SELECT {start} UNION ALL SELECT x + {step} FROM c) SELECT x FROM c ORDER BY 1 LIMIT {}", self.int(1, 20)).replace("ORDER BY 1 LIMIT", "LIMIT"),
+            3 => format!(
+                "WITH RECURSIVE c(x) AS (SELECT {start} UNION ALL SELECT x + {step} FROM c WHERE x < {end}) SELECT c.x, COUNT(t1.id), SUM(t1.a) FROM c LEFT JOIN t1 ON t1.id = c.x GROUP BY c.x ORDER BY 1"
+            ),
+            _ => format!("WITH RECURSIVE c(n, f) AS (SELECT 1, 1 UNION ALL SELECT n + 1, (f * (n + 1)) % 1000 FROM c WHERE n < {}) SELECT n, f FROM c WHERE f > {} ORDER BY 1", self.int(3, 25), self.int(0, 500)),
+        }
+    }
+
+    /// correlation across two and three query levels
+    fn select_deep_corr(&mut self) -> String {
+        let a = self.int(0, 12);
+        let v = self.int(0, 9);
+        match self.r.below(4) {
+            0 => format!("SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id AND EXISTS (SELECT 1 FROM t3 WHERE t3.k = t2.x AND t3.v > t1.a % 10 + {})) ORDER BY 1{}", self.int(-3, 3), self.limit()),
+            1 => format!("SELECT id, (SELECT COUNT(*) FROM t2 WHERE t2.fk = t1.id AND (SELECT COUNT(*) FROM t3 WHERE t3.k = t2.x AND t3.v >= {v}) > t1.d) FROM t1 WHERE id < {} ORDER BY 1", self.int(5, 60)),
+            2 => format!("SELECT id FROM t1 WHERE a IN (SELECT x FROM t2 WHERE t2.id IN (SELECT id FROM t2 u WHERE u.fk = t1.id AND u.x > {a})) ORDER BY 1{}", self.limit()),
+            _ => format!("SELECT id FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id AND NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t2.x AND t3.v < t1.id % {})) ORDER BY 1{}", self.int(2, 9), self.limit()),
+        }
+    }
+
+    /// conflict clauses on INSERT
+    fn dml_new(&mut self, next_id: &mut i64) -> String {
+        match self.r.below(4) {
+            0 => {
+                let id = self.int(1, 320);
+                format!("INSERT OR REPLACE INTO t1 VALUES ({id}, {}, {}.5, {}, {})", self.int(-5, 30), self.int(-9, 9), self.text_lit(), self.int(0, 1))
+            }
+            1 => {
+                let id = self.int(1, 320);
+                format!("INSERT OR IGNORE INTO t1 VALUES ({id}, {}, {}.5, {}, {})", self.int(-5, 30), self.int(-9, 9), self.text_lit(), self.int(0, 1))
+            }
+            2 => {
+                *next_id += 1;
+                let dup = self.int(1, 600);
+                format!("INSERT OR FAIL INTO t2 VALUES ({}, {}, {}, 'f{}'), ({dup}, {}, {}, 'g{}')", *next_id + 3000, self.int(1, 330), self.int(0, 25), *next_id, self.int(1, 330), self.int(0, 25), *next_id)
+            }
+            _ => {
+                *next_id += 1;
+                format!("INSERT OR IGNORE INTO t2 VALUES ({}, {}, {}, 's{}')", self.int(1, 700), self.int(1, 330), self.int(0, 25), self.int(1, 700))
+            }
+        }
+    }
+
     fn dml(&mut self, next_id: &mut i64) -> String {
         match self.r.below(10) {
             8 => {
@@ -375,7 +520,7 @@ fn same(a: &str, b: &str) -> bool {
 
 fn run_lite(c: &Lite, sql: &str) -> Result<(Vec<Vec<String>>, usize), String> {
     let head = sql.trim_start().to_ascii_uppercase();
-    if head.starts_with("SELECT") {
+    if head.starts_with("SELECT") || head.starts_with("WITH") {
         let mut st = c.prepare(sql).map_err(|e| e.to_string())?;
         let n = st.column_count();
         let mut rows = st.query([]).map_err(|e| e.to_string())?;
@@ -465,6 +610,7 @@ fn main() {
     let t0 = std::time::Instant::now();
     let mut selects = 0u64;
     let mut nonempty = 0u64;
+    let (mut new_total, mut new_nonempty) = (0u64, 0u64);
     while done < queries {
         // transaction boundaries on both engines
         if !in_txn && g.chance(40) {
@@ -473,15 +619,33 @@ fn main() {
             in_txn = true;
             txn_len = 0;
         }
-        let sql = match g.r.below(100) {
-            0..=11 => g.dml(&mut next_id),
-            12..=46 => g.select_single(),
-            47..=66 => g.select_join(),
-            67..=84 => g.select_agg(),
-            85..=92 => g.select_compound(),
-            _ => g.select_sub(),
+        let is_new = g.chance(35);
+        let sql = if is_new {
+            match g.r.below(11) {
+                0 | 1 => g.select_join_new(),
+                2..=4 => g.select_window(),
+                5 => g.select_window_group(),
+                6 | 7 => g.select_recursive(),
+                8 => g.select_deep_corr(),
+                _ => g.dml_new(&mut next_id),
+            }
+        } else {
+            match g.r.below(100) {
+                0..=11 => g.dml(&mut next_id),
+                12..=46 => g.select_single(),
+                47..=66 => g.select_join(),
+                67..=84 => g.select_agg(),
+                85..=92 => g.select_compound(),
+                _ => g.select_sub(),
+            }
         };
-        let is_select = sql.starts_with("SELECT");
+        let is_select = sql.starts_with("SELECT") || sql.starts_with("WITH");
+        if is_new {
+            new_total += 1;
+            if std::env::var("FUZZ_SHOW_NEW").is_ok() && new_total <= 40 {
+                println!("NEW: {sql}");
+            }
+        }
         let mine = ours.execute(&sql);
         let theirs = run_lite(&lite, &sql);
         if is_select {
@@ -494,6 +658,9 @@ fn main() {
                     let want: Vec<String> = rows.iter().map(|x| x.join("|")).collect();
                     if !want.is_empty() {
                         nonempty += 1;
+                        if is_new {
+                            new_nonempty += 1;
+                        }
                     }
                     let ok = got.len() == want.len() && got.iter().zip(want.iter()).all(|(a, b)| a.split('|').count() == b.split('|').count() && a.split('|').zip(b.split('|')).all(|(x, y)| same(x, y)));
                     if !ok {
@@ -562,6 +729,7 @@ fn main() {
         problems.len(),
         t0.elapsed().as_secs_f64()
     );
+    println!("newer-syntax statements: {new_total}, of which {new_nonempty} returned rows");
     drop(ours);
     drop(db);
     let _ = std::fs::remove_file(&path);

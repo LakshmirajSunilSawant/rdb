@@ -21,7 +21,7 @@ deterministic and reproducible without SQLite installed.
 **The differential fuzzer** (`bench/src/bin/fuzz.rs`). It generates random schemas, data and statements, runs each
 against rdb and a real SQLite in-process, and compares every result row. Each SELECT is fully ordered, so rows are
 compared one by one; floats compare with a tolerance of 1e-9. It also checks, after every run, that rdb's own
-integrity check (`Database::verify`) passes. Seeds are recorded in the README so a run can be reproduced.
+integrity check (`Database::verify`) passes. About a third of its statements use the newer syntax (`USING` / `NATURAL` / `RIGHT` / `FULL` joins, window frames and named windows, windows over `GROUP BY`, recursive CTEs, three-level correlated subqueries, `INSERT OR REPLACE / IGNORE / FAIL`). Seeds are recorded in the README so a run can be reproduced.
 
 Every statement in the corpus and the fuzzer was therefore *accepted or rejected the same way* and *answered the
 same way* by both engines. Where the two deliberately differ (rdb rejects a view over a missing table when it is
